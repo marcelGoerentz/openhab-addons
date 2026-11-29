@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2010-2025 Contributors to the openHAB project
+ * Copyright (c) 2010-2026 Contributors to the openHAB project
  *
  * See the NOTICE file(s) distributed with this work for additional
  * information.
@@ -12,10 +12,12 @@
  */
 package org.openhab.binding.lgthinq.lgservices.model.devices.washerdryer;
 
+import static org.openhab.binding.lgthinq.internal.LGThinQBindingConstants.WMD_OPTION_CHANNELS;
+
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 
@@ -83,7 +85,7 @@ public class WasherDryerCapabilityFactoryV2 extends AbstractWasherDryerCapabilit
         JsonNode valuesMappingNode = featureNode.path("valueMapping");
         if (!valuesMappingNode.isMissingNode()) {
             Map<String, String> valuesMapping = new HashMap<>();
-            valuesMappingNode.fields().forEachRemaining(e -> {
+            valuesMappingNode.properties().forEach(e -> {
                 // collect values as:
                 //
                 // "POWEROFF": {
@@ -158,7 +160,7 @@ public class WasherDryerCapabilityFactoryV2 extends AbstractWasherDryerCapabilit
 
     @Override
     protected String getProcessStateNodeName() {
-        return "preState";
+        return "processState";
     }
 
     @Override
@@ -206,8 +208,7 @@ public class WasherDryerCapabilityFactoryV2 extends AbstractWasherDryerCapabilit
             return Collections.emptyMap();
         }
         Map<String, CommandDefinition> commands = new HashMap<>();
-        for (Iterator<Map.Entry<String, JsonNode>> it = commandNode.fields(); it.hasNext();) {
-            Map.Entry<String, JsonNode> e = it.next();
+        for (Map.Entry<String, JsonNode> e : commandNode.properties()) {
             String commandName = e.getKey();
             if ("vtCtrl".equals(commandName)) {
                 // ignore command
@@ -219,7 +220,7 @@ public class WasherDryerCapabilityFactoryV2 extends AbstractWasherDryerCapabilit
             JsonNode dataValues = thisCommandNode.path("data").path("washerDryer");
             if (!dataValues.isMissingNode()) {
                 Map<String, Object> data = new HashMap<>();
-                dataValues.fields().forEachRemaining(f -> {
+                dataValues.properties().forEach(f -> {
                     // only load features outside escape.
                     if (!escapeDataValues.contains(f.getKey())) {
                         if (f.getValue().isValueNode()) {
@@ -279,5 +280,10 @@ public class WasherDryerCapabilityFactoryV2 extends AbstractWasherDryerCapabilit
     @Override
     protected String getDryLevelNodeName() {
         return "dryLevel";
+    }
+
+    @Override
+    protected Collection<String> getOptionFeatureNodeNames() {
+        return WMD_OPTION_CHANNELS.keySet();
     }
 }

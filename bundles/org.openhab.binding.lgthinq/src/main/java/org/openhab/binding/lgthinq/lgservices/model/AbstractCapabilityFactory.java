@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2010-2025 Contributors to the openHAB project
+ * Copyright (c) 2010-2026 Contributors to the openHAB project
  *
  * See the NOTICE file(s) distributed with this work for additional
  * information.
@@ -14,7 +14,6 @@ package org.openhab.binding.lgthinq.lgservices.model;
 
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -46,8 +45,8 @@ public abstract class AbstractCapabilityFactory<T extends CapabilityDefinition> 
         cap.setModelName(rootNode.path("Info").path("modelName").textValue());
         cap.setDeviceType(ModelUtils.getDeviceType(rootNode));
         cap.setDeviceVersion(ModelUtils.discoveryAPIVersion(rootNode));
-        cap.setRawData(mapper.convertValue(rootNode, new TypeReference<>() {
-        }));
+        cap.setRawData(Objects.requireNonNull(mapper.convertValue(rootNode, new TypeReference<Map<String, Object>>() {
+        }), "ObjectMapper.convertValue returned null"));
         switch (cap.getDeviceVersion()) {
             case V1_0:
                 // V1 has Monitoring node describing the protocol data format
@@ -59,7 +58,12 @@ public abstract class AbstractCapabilityFactory<T extends CapabilityDefinition> 
             case V2_0:
                 // V2 doesn't have node describing the protocol because it's they unified Value (features) and
                 // Monitoring nodes in the MonitoringValue node
-                cap.setMonitoringDataFormat(MonitoringResultFormat.JSON_FORMAT);
+                JsonNode v2type = rootNode.path(getMonitoringNodeName()).path("type");
+                if (!v2type.isMissingNode() && v2type.isTextual()) {
+                    cap.setMonitoringDataFormat(MonitoringResultFormat.getFormatOf(v2type.textValue()));
+                } else {
+                    cap.setMonitoringDataFormat(MonitoringResultFormat.JSON_FORMAT);
+                }
                 break;
             default:
                 cap.setMonitoringDataFormat(MonitoringResultFormat.UNKNOWN_FORMAT);
@@ -136,8 +140,7 @@ public abstract class AbstractCapabilityFactory<T extends CapabilityDefinition> 
             return Collections.emptyMap();
         }
         Map<String, CommandDefinition> commands = new HashMap<>();
-        for (Iterator<Map.Entry<String, JsonNode>> it = commandNode.fields(); it.hasNext();) {
-            Map.Entry<String, JsonNode> e = it.next();
+        for (Map.Entry<String, JsonNode> e : commandNode.properties()) {
             String commandName = e.getKey();
             CommandDefinition cd = new CommandDefinition();
             JsonNode thisCommandNode = e.getValue();

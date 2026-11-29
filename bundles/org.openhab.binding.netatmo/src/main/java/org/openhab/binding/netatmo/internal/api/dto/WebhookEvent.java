@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2010-2025 Contributors to the openHAB project
+ * Copyright (c) 2010-2026 Contributors to the openHAB project
  *
  * See the NOTICE file(s) distributed with this work for additional
  * information.
@@ -77,7 +77,6 @@ public class WebhookEvent extends Event {
 
     public Set<String> getNAObjectList() {
         Set<String> result = new LinkedHashSet<>();
-        result.add(getCameraId());
         addNotBlank(result, homeId);
         addNotBlank(result, deviceId);
         addNotBlank(result, roomId);

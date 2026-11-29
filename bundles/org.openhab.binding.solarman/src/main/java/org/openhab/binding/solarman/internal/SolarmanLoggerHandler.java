@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2010-2025 Contributors to the openHAB project
+ * Copyright (c) 2010-2026 Contributors to the openHAB project
  *
  * See the NOTICE file(s) distributed with this work for additional
  * information.
@@ -14,12 +14,14 @@ package org.openhab.binding.solarman.internal;
 
 import static org.openhab.binding.solarman.internal.SolarmanBindingConstants.DYNAMIC_CHANNEL;
 
+import java.time.Duration;
 import java.util.AbstractMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -38,6 +40,9 @@ import org.openhab.binding.solarman.internal.modbus.SolarmanProtocol;
 import org.openhab.binding.solarman.internal.modbus.SolarmanProtocolFactory;
 import org.openhab.binding.solarman.internal.updater.SolarmanChannelUpdater;
 import org.openhab.binding.solarman.internal.updater.SolarmanProcessResult;
+import org.openhab.binding.solarman.internal.updater.SolarmanRegisterUpdater;
+import org.openhab.binding.solarman.internal.util.DebouncedTask;
+import org.openhab.binding.solarman.internal.util.ParserUtils;
 import org.openhab.core.thing.Channel;
 import org.openhab.core.thing.ChannelUID;
 import org.openhab.core.thing.Thing;
@@ -46,6 +51,7 @@ import org.openhab.core.thing.ThingStatusDetail;
 import org.openhab.core.thing.binding.BaseThingHandler;
 import org.openhab.core.thing.binding.builder.ThingBuilder;
 import org.openhab.core.types.Command;
+import org.openhab.core.types.RefreshType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -57,12 +63,20 @@ import org.slf4j.LoggerFactory;
  */
 @NonNullByDefault
 public class SolarmanLoggerHandler extends BaseThingHandler {
+    private static final Duration WRITE_REFRESH_DELAY = Duration.ofSeconds(2);
+
     private final Logger logger = LoggerFactory.getLogger(SolarmanLoggerHandler.class);
+    // Incremented on initialize() and dispose(); polls of an earlier lifecycle must not touch the logger or the thing
+    private final AtomicInteger lifecycleGeneration = new AtomicInteger();
 
     private final DefinitionParser definitionParser;
     private final SolarmanChannelManager solarmanChannelManager;
     @Nullable
     private volatile ScheduledFuture<?> scheduledFuture;
+    @Nullable
+    private SolarmanRegisterUpdater solarmanRegisterUpdater;
+    @Nullable
+    private volatile DebouncedTask writeRefresh;
 
     public SolarmanLoggerHandler(Thing thing) {
         super(thing);
@@ -72,10 +86,24 @@ public class SolarmanLoggerHandler extends BaseThingHandler {
 
     @Override
     public void handleCommand(ChannelUID channelUID, Command command) {
+        logger.trace("Received command {} in channel {}", command, channelUID);
+
+        if (solarmanRegisterUpdater != null) {
+            solarmanRegisterUpdater.updateLoggerRegisters(channelUID, command);
+        } else {
+            logger.error("SolarmanRegisterUpdater is not initialized yet");
+            return;
+        }
+
+        DebouncedTask writeRefresh = this.writeRefresh;
+        if (!(command instanceof RefreshType) && writeRefresh != null) {
+            writeRefresh.trigger();
+        }
     }
 
     @Override
     public void initialize() {
+        final int generation = lifecycleGeneration.incrementAndGet();
         updateStatus(ThingStatus.UNKNOWN);
 
         SolarmanLoggerConfiguration config = getConfigAs(SolarmanLoggerConfiguration.class);
@@ -87,7 +115,7 @@ public class SolarmanLoggerHandler extends BaseThingHandler {
         InverterDefinition inverterDefinition = definitionParser.parseDefinition(config.inverterType);
 
         if (inverterDefinition == null) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR,
+            updateStatus(ThingStatusDetail.CONFIGURATION_ERROR,
                     "Unable to find a definition for the provided inverter type");
             return;
         } else {
@@ -110,31 +138,49 @@ public class SolarmanLoggerHandler extends BaseThingHandler {
                 extractChannelMappingFromChannels(staticChannels),
                 setupChannelsForInverterDefinition(inverterDefinition));
 
-        SolarmanChannelUpdater solarmanChannelUpdater = new SolarmanChannelUpdater(this::updateState);
+        solarmanRegisterUpdater = new SolarmanRegisterUpdater(paramToChannelMapping, solarmanLoggerConnector,
+                solarmanProtocol);
+        SolarmanChannelUpdater solarmanChannelUpdater = new SolarmanChannelUpdater((channelUID, state) -> {
+            if (isCurrent(generation)) {
+                updateState(channelUID, state);
+            }
+        });
 
-        scheduledFuture = scheduler
-                .scheduleWithFixedDelay(
-                        () -> queryLoggerAndUpdateState(solarmanLoggerConnector, solarmanProtocol, mergedRequests,
-                                paramToChannelMapping, solarmanChannelUpdater),
-                        0, config.refreshInterval, TimeUnit.SECONDS);
+        Runnable poll = () -> queryLogger(generation, solarmanLoggerConnector, solarmanProtocol, mergedRequests,
+                paramToChannelMapping, solarmanChannelUpdater);
+        writeRefresh = new DebouncedTask(scheduler, poll, WRITE_REFRESH_DELAY);
+        scheduledFuture = scheduler.scheduleWithFixedDelay(poll, 0, config.refreshInterval, TimeUnit.SECONDS);
     }
 
-    private void queryLoggerAndUpdateState(SolarmanLoggerConnector solarmanLoggerConnector,
+    private synchronized void queryLogger(int generation, SolarmanLoggerConnector solarmanLoggerConnector,
             SolarmanProtocol solarmanProtocol, List<Request> mergedRequests,
             Map<ParameterItem, ChannelUID> paramToChannelMapping, SolarmanChannelUpdater solarmanChannelUpdater) {
+        // A poll that was already running or waiting for the monitor when the handler was disposed
+        if (!isCurrent(generation)) {
+            return;
+        }
+
         try {
             SolarmanProcessResult solarmanProcessResult = solarmanChannelUpdater.fetchDataFromLogger(mergedRequests,
                     solarmanLoggerConnector, solarmanProtocol, paramToChannelMapping);
 
+            if (!isCurrent(generation)) {
+                return;
+            }
             if (solarmanProcessResult.hasSuccessfulResponses()) {
                 updateStatus(ThingStatus.ONLINE);
             } else {
-                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                        solarmanProcessResult.toString());
+                updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, solarmanProcessResult.toString());
             }
         } catch (Exception e) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR, e.getMessage());
+            if (isCurrent(generation)) {
+                updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, e.getMessage());
+            }
         }
+    }
+
+    private boolean isCurrent(int generation) {
+        return generation == lifecycleGeneration.get();
     }
 
     private <K, V> Map<K, V> mergeMaps(Map<K, V> map1, Map<K, V> map2) {
@@ -152,17 +198,11 @@ public class SolarmanLoggerHandler extends BaseThingHandler {
                 throw new IllegalStateException("Channel label should not be null");
             }
 
+            // TODO: Add lookup for static channels
             return new AbstractMap.SimpleEntry<>(new ParameterItem(label, "N/A", "N/A", bcc.uom, bcc.scale, bcc.rule,
-                    parseRegisters(bcc.registers), "N/A", new Validation(), bcc.offset, Boolean.FALSE, null),
-                    channel.getUID());
+                    ParserUtils.parseRegisters(bcc.registers), "N/A", new Validation(), bcc.offset, Boolean.FALSE,
+                    bcc.readOnly, null), channel.getUID());
         }).collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
-    }
-
-    private List<Integer> parseRegisters(String registers) {
-        String[] tokens = registers.split(",");
-        Pattern pattern = Pattern.compile("\\s*(0x[\\da-fA-F]+|[\\d]+)\\s*");
-        return Stream.of(tokens).map(pattern::matcher).filter(Matcher::matches).map(matcher -> matcher.group(1))
-                .map(SolarmanLoggerHandler::parseNumber).toList();
     }
 
     // For now just concatenate the list, in the future, merge overlapping requests
@@ -177,19 +217,15 @@ public class SolarmanLoggerHandler extends BaseThingHandler {
 
         return Stream.of(tokens).map(pattern::matcher).filter(Matcher::matches).map(matcher -> {
             try {
-                int functionCode = parseNumber(matcher.group(1));
-                int start = parseNumber(matcher.group(2));
-                int end = parseNumber(matcher.group(3));
+                int functionCode = ParserUtils.parseNumber(matcher.group(1));
+                int start = ParserUtils.parseNumber(matcher.group(2));
+                int end = ParserUtils.parseNumber(matcher.group(3));
                 return new Request(functionCode, start, end);
             } catch (NumberFormatException e) {
                 logger.debug("Invalid number format in token: {} , ignoring additional requests", matcher.group(), e);
-                return new Request(-1, 0, 0);
+                return Request.NONE;
             }
-        }).filter(request -> request.getMbFunctioncode() > 0).collect(Collectors.toList());
-    }
-
-    private static int parseNumber(String number) {
-        return number.startsWith("0x") ? Integer.parseInt(number.substring(2), 16) : Integer.parseInt(number);
+        }).filter(request -> !Request.NONE.equals(request)).collect(Collectors.toList());
     }
 
     private Map<ParameterItem, ChannelUID> setupChannelsForInverterDefinition(InverterDefinition inverterDefinition) {
@@ -218,7 +254,14 @@ public class SolarmanLoggerHandler extends BaseThingHandler {
 
     @Override
     public void dispose() {
+        lifecycleGeneration.incrementAndGet();
         super.dispose();
+
+        DebouncedTask writeRefresh = this.writeRefresh;
+        if (writeRefresh != null) {
+            writeRefresh.cancel();
+            this.writeRefresh = null;
+        }
 
         ScheduledFuture<?> scheduledFuture = this.scheduledFuture;
         if (scheduledFuture != null) {

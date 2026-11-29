@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2010-2025 Contributors to the openHAB project
+ * Copyright (c) 2010-2026 Contributors to the openHAB project
  *
  * See the NOTICE file(s) distributed with this work for additional
  * information.
@@ -44,8 +44,10 @@ import org.openhab.binding.matter.internal.client.dto.cluster.gen.BasicInformati
 import org.openhab.binding.matter.internal.client.dto.cluster.gen.BridgedDeviceBasicInformationCluster;
 import org.openhab.binding.matter.internal.client.dto.cluster.gen.GeneralDiagnosticsCluster;
 import org.openhab.binding.matter.internal.client.dto.cluster.gen.GeneralDiagnosticsCluster.NetworkInterface;
+import org.openhab.binding.matter.internal.client.dto.cluster.gen.OperationalCredentialsCluster;
 import org.openhab.binding.matter.internal.client.dto.ws.AttributeChangedMessage;
 import org.openhab.binding.matter.internal.client.dto.ws.EventTriggeredMessage;
+import org.openhab.binding.matter.internal.client.dto.ws.OtaUpdateAvailableMessage;
 import org.openhab.binding.matter.internal.controller.MatterControllerClient;
 import org.openhab.binding.matter.internal.controller.devices.converter.GenericConverter;
 import org.openhab.binding.matter.internal.controller.devices.types.DeviceType;
@@ -101,6 +103,8 @@ public abstract class MatterBaseThingHandler extends BaseThingHandler
     protected final TranslationService translationService;
     protected Map<Integer, DeviceType> devices = new HashMap<>();
     protected @Nullable MatterControllerClient cachedClient;
+    private int currentFabricIndex = 0;
+    private static final int FIRST_POLL_DELAY_SECONDS = 15;
     private @Nullable ScheduledFuture<?> pollingTask;
 
     public MatterBaseThingHandler(Thing thing, BaseThingHandlerFactory thingHandlerFactory,
@@ -153,7 +157,7 @@ public abstract class MatterBaseThingHandler extends BaseThingHandler
     @Override
     public void initialize() {
         if (getThing().getStatus() != ThingStatus.ONLINE) {
-            updateStatus(ThingStatus.UNKNOWN, ThingStatusDetail.NONE,
+            updateStatus(ThingStatus.UNKNOWN,
                     translationService.getTranslation(THING_STATUS_DETAIL_CONTROLLER_WAITING_FOR_DATA));
         }
     }
@@ -173,6 +177,14 @@ public abstract class MatterBaseThingHandler extends BaseThingHandler
     }
 
     @Override
+    public void handleConfigurationUpdate(Map<String, Object> configurationParameters) {
+        super.handleConfigurationUpdate(configurationParameters);
+        // Delegate configuration updates to all device types/converters
+        Configuration config = getThing().getConfiguration();
+        devices.values().forEach(deviceType -> deviceType.handleConfigurationUpdate(config));
+    }
+
+    @Override
     protected ThingBuilder editThing() {
         return ThingBuilder.create(getDynamicThingTypeUID(), getThing().getUID()).withBridge(getThing().getBridgeUID())
                 .withChannels(getThing().getChannels()).withConfiguration(getThing().getConfiguration())
@@ -183,6 +195,28 @@ public abstract class MatterBaseThingHandler extends BaseThingHandler
     @Override
     protected void updateStatus(ThingStatus status, ThingStatusDetail statusDetail, @Nullable String description) {
         super.updateStatus(status, statusDetail, description);
+        updatePolling(status);
+    }
+
+    @Override
+    protected void updateStatus(ThingStatus status) {
+        super.updateStatus(status);
+        updatePolling(status);
+    }
+
+    @Override
+    protected void updateStatus(ThingStatus status, @Nullable String description) {
+        super.updateStatus(status, description);
+        updatePolling(status);
+    }
+
+    @Override
+    protected void updateStatus(ThingStatusDetail detail, @Nullable String description) {
+        super.updateStatus(detail, description);
+        updatePolling(getThing().getStatus());
+    }
+
+    private void updatePolling(ThingStatus status) {
         if (status != ThingStatus.ONLINE) {
             stopPolling();
         } else {
@@ -234,13 +268,26 @@ public abstract class MatterBaseThingHandler extends BaseThingHandler
     }
 
     /**
+     * Check if a channel is linked.
+     *
+     * @param endpointNumber The endpoint number.
+     * @param channelId The channel ID.
+     * @return True if the channel is linked, false otherwise.
+     */
+    public boolean isLinked(int endpointNumber, String channelId) {
+        ChannelGroupUID channelGroupUID = new ChannelGroupUID(getThing().getUID(), String.valueOf(endpointNumber));
+        ChannelUID channelUID = new ChannelUID(channelGroupUID, channelId);
+        return isLinked(channelUID);
+    }
+
+    /**
      * Set the thing status of the endpoint.
      *
      * @param status The status to set.
      * @param detail The detail of the status.
      * @param description The description of the status.
      */
-    public void setEndpointStatus(ThingStatus status, ThingStatusDetail detail, String description) {
+    public void setEndpointStatus(ThingStatus status, ThingStatusDetail detail, @Nullable String description) {
         logger.debug("setEndpointStatus {} {} {} {}", status, detail, description, getNodeId());
         updateStatus(status, detail, description);
     }
@@ -271,10 +318,11 @@ public abstract class MatterBaseThingHandler extends BaseThingHandler
      * @param attributeName The attribute name.
      * @param value The value to write.
      */
-    public void writeAttribute(Integer endpointId, String clusterName, String attributeName, String value) {
+    public CompletableFuture<Void> writeAttribute(Integer endpointId, String clusterName, String attributeName,
+            String value) {
         MatterControllerClient ws = getClient();
         if (ws != null) {
-            ws.clusterWriteAttribute(getNodeId(), endpointId, clusterName, attributeName, value);
+            return ws.clusterWriteAttribute(getNodeId(), endpointId, clusterName, attributeName, value);
         } else {
             throw new IllegalStateException("Client is null");
         }
@@ -294,6 +342,24 @@ public abstract class MatterBaseThingHandler extends BaseThingHandler
             return ws.clusterReadAttribute(getNodeId(), endpointId, clusterName, attributeName);
         }
         throw new IllegalStateException("Client is null");
+    }
+
+    /**
+     * Read several attributes of a cluster from the device in a single request.
+     *
+     * @param type The class of the cluster, only the requested attributes are set.
+     * @param endpointId The endpoint ID.
+     * @param clusterName The cluster name.
+     * @param attributeNames The attributes to read.
+     * @return a future that completes with the cluster, or exceptionally when the read or deserialization fails
+     */
+    public <T extends BaseCluster> CompletableFuture<T> readAttributes(Class<T> type, Integer endpointId,
+            String clusterName, List<String> attributeNames) {
+        MatterControllerClient ws = getClient();
+        if (ws != null) {
+            return ws.clusterReadAttributes(type, getNodeId(), endpointId, clusterName, attributeNames);
+        }
+        return CompletableFuture.failedFuture(new IllegalStateException("Client is null"));
     }
 
     /**
@@ -331,6 +397,36 @@ public abstract class MatterBaseThingHandler extends BaseThingHandler
     }
 
     /**
+     * Add a property to the thing. Null values will remove the property.
+     * 
+     * @param properties The properties of the thing to update.
+     * @param key The key of the property to add.
+     * @param value The value of the property to add.
+     * @return The updated properties.
+     */
+    private Map<String, String> addProperty(Map<String, String> properties, String key, @Nullable String value) {
+        if (value != null) {
+            properties.put(key, value);
+        } else {
+            properties.remove(key);
+        }
+        return properties;
+    }
+
+    /**
+     * Update the property of the thing for a given cluster and attribute name. Null values will remove the property.
+     * 
+     * @param properties The properties of the thing to update.
+     * @param clusterName The name of the cluster.
+     * @param attributeName The name of the attribute.
+     * @param value The value of the attribute.
+     */
+    public Map<String, String> updateClusterAttributeProperty(Map<String, String> properties, String clusterName,
+            String attributeName, @Nullable Object value) {
+        return addProperty(properties, clusterName + "-" + attributeName, value != null ? value.toString() : null);
+    }
+
+    /**
      * Update the property of the thing for a given cluster and attribute name. Null values will remove the property.
      * 
      * @param clusterName The name of the cluster.
@@ -338,6 +434,7 @@ public abstract class MatterBaseThingHandler extends BaseThingHandler
      * @param value The value of the attribute.
      */
     public void updateClusterAttributeProperty(String clusterName, String attributeName, @Nullable Object value) {
+        // Updates a single key, so concurrent updates of different attributes cannot overwrite each other
         getThing().setProperty(clusterName + "-" + attributeName, value != null ? value.toString() : null);
     }
 
@@ -396,6 +493,24 @@ public abstract class MatterBaseThingHandler extends BaseThingHandler
         return translationService.getTranslation(key);
     }
 
+    public final String getTranslation(String key, Object... args) {
+        return translationService.getTranslation(key, args);
+    }
+
+    public int getCurrentFabricIndex() {
+        return currentFabricIndex;
+    }
+
+    /**
+     * Handle the OTA update available message.
+     * This should be overridden by the subclass to handle the OTA update available message.
+     * 
+     * @param message The OTA update available message.
+     */
+    protected void handleOtaUpdateAvailable(OtaUpdateAvailableMessage message) {
+        logger.debug("OtaUpdateAvailableMessage onEvent: node {} is {}", message.nodeId, message);
+    }
+
     protected @Nullable ControllerHandler controllerHandler() {
         Bridge bridge = getBridge();
         while (bridge != null) {
@@ -410,32 +525,33 @@ public abstract class MatterBaseThingHandler extends BaseThingHandler
         return null;
     }
 
-    protected void updateRootProperties(Endpoint root) {
+    protected synchronized void updateRootProperties(Endpoint root) {
+        Thing thing = getThing();
+        // Clean up any old properties that are no longer relevant from previous versions of the binding
+        Map<String, String> properties = new HashMap<>(thing.getProperties());
+        thing.getProperties().forEach((key, value) -> {
+            if (key.startsWith(BasicInformationCluster.CLUSTER_NAME)
+                    || key.startsWith(BridgedDeviceBasicInformationCluster.CLUSTER_NAME)
+                    || key.startsWith(GeneralDiagnosticsCluster.CLUSTER_NAME)) {
+                properties.remove(key);
+            }
+        });
         BaseCluster cluster = root.clusters.get(BasicInformationCluster.CLUSTER_NAME);
         if (cluster != null && cluster instanceof BasicInformationCluster basicCluster) {
-            updateClusterAttributeProperty(BasicInformationCluster.CLUSTER_NAME, Thing.PROPERTY_SERIAL_NUMBER,
-                    basicCluster.serialNumber);
-            updateClusterAttributeProperty(BasicInformationCluster.CLUSTER_NAME, Thing.PROPERTY_FIRMWARE_VERSION,
-                    basicCluster.softwareVersionString);
-            updateClusterAttributeProperty(BasicInformationCluster.CLUSTER_NAME, Thing.PROPERTY_VENDOR,
-                    basicCluster.vendorName);
-            updateClusterAttributeProperty(BasicInformationCluster.CLUSTER_NAME, Thing.PROPERTY_MODEL_ID,
-                    basicCluster.productName);
-            updateClusterAttributeProperty(BasicInformationCluster.CLUSTER_NAME, Thing.PROPERTY_HARDWARE_VERSION,
-                    basicCluster.hardwareVersionString);
+            addProperty(properties, Thing.PROPERTY_SERIAL_NUMBER, basicCluster.serialNumber);
+            // This is used for OTA firmware updates
+            addProperty(properties, Thing.PROPERTY_FIRMWARE_VERSION, basicCluster.softwareVersionString);
+            addProperty(properties, Thing.PROPERTY_VENDOR, basicCluster.vendorName);
+            addProperty(properties, Thing.PROPERTY_MODEL_ID, basicCluster.productName);
+            addProperty(properties, Thing.PROPERTY_HARDWARE_VERSION, basicCluster.hardwareVersionString);
         } else {
             cluster = root.clusters.get(BridgedDeviceBasicInformationCluster.CLUSTER_NAME);
             if (cluster != null && cluster instanceof BridgedDeviceBasicInformationCluster basicCluster) {
-                updateClusterAttributeProperty(BridgedDeviceBasicInformationCluster.CLUSTER_NAME,
-                        Thing.PROPERTY_SERIAL_NUMBER, basicCluster.serialNumber);
-                updateClusterAttributeProperty(BridgedDeviceBasicInformationCluster.CLUSTER_NAME,
-                        Thing.PROPERTY_FIRMWARE_VERSION, basicCluster.softwareVersionString);
-                updateClusterAttributeProperty(BridgedDeviceBasicInformationCluster.CLUSTER_NAME, Thing.PROPERTY_VENDOR,
-                        basicCluster.vendorName);
-                updateClusterAttributeProperty(BridgedDeviceBasicInformationCluster.CLUSTER_NAME,
-                        Thing.PROPERTY_MODEL_ID, basicCluster.productName);
-                updateClusterAttributeProperty(BridgedDeviceBasicInformationCluster.CLUSTER_NAME,
-                        Thing.PROPERTY_HARDWARE_VERSION, basicCluster.hardwareVersionString);
+                addProperty(properties, Thing.PROPERTY_SERIAL_NUMBER, basicCluster.serialNumber);
+                addProperty(properties, Thing.PROPERTY_FIRMWARE_VERSION, basicCluster.softwareVersionString);
+                addProperty(properties, Thing.PROPERTY_VENDOR, basicCluster.vendorName);
+                addProperty(properties, Thing.PROPERTY_MODEL_ID, basicCluster.productName);
+                addProperty(properties, Thing.PROPERTY_HARDWARE_VERSION, basicCluster.hardwareVersionString);
             }
         }
         cluster = root.clusters.get(GeneralDiagnosticsCluster.CLUSTER_NAME);
@@ -443,7 +559,7 @@ public abstract class MatterBaseThingHandler extends BaseThingHandler
             List<String> allIpv6Addresses = new ArrayList<>();
             List<String> allIpv4Addresses = new ArrayList<>();
             for (NetworkInterface ni : generalCluster.networkInterfaces) {
-                updateClusterAttributeProperty(GeneralDiagnosticsCluster.CLUSTER_NAME, Thing.PROPERTY_MAC_ADDRESS,
+                addProperty(properties, Thing.PROPERTY_MAC_ADDRESS,
                         MatterLabelUtils.formatMacAddress(ni.hardwareAddress));
                 if (!ni.iPv6Addresses.isEmpty()) {
                     allIpv6Addresses.addAll(ni.iPv6Addresses.stream().map(MatterLabelUtils::formatIPv6Address)
@@ -455,16 +571,25 @@ public abstract class MatterBaseThingHandler extends BaseThingHandler
                 }
             }
             if (!allIpv6Addresses.isEmpty()) {
-                updateClusterAttributeProperty(GeneralDiagnosticsCluster.CLUSTER_NAME,
+                updateClusterAttributeProperty(properties, GeneralDiagnosticsCluster.CLUSTER_NAME,
                         GeneralDiagnosticsCluster.ATTRIBUTE_NETWORK_INTERFACES + "-ipv6",
                         String.join(",", allIpv6Addresses));
             }
             if (!allIpv4Addresses.isEmpty()) {
-                updateClusterAttributeProperty(GeneralDiagnosticsCluster.CLUSTER_NAME,
+                updateClusterAttributeProperty(properties, GeneralDiagnosticsCluster.CLUSTER_NAME,
                         GeneralDiagnosticsCluster.ATTRIBUTE_NETWORK_INTERFACES + "-ipv4",
                         String.join(",", allIpv4Addresses));
             }
         }
+
+        cluster = root.clusters.get(OperationalCredentialsCluster.CLUSTER_NAME);
+        if (cluster != null && cluster instanceof OperationalCredentialsCluster operationalCredentialsCluster) {
+            updateClusterAttributeProperty(properties, OperationalCredentialsCluster.CLUSTER_NAME,
+                    OperationalCredentialsCluster.ATTRIBUTE_CURRENT_FABRIC_INDEX,
+                    operationalCredentialsCluster.currentFabricIndex);
+            currentFabricIndex = operationalCredentialsCluster.currentFabricIndex;
+        }
+        thing.setProperties(properties);
     }
 
     /**
@@ -571,18 +696,24 @@ public abstract class MatterBaseThingHandler extends BaseThingHandler
      * Start polling the device for updates if needed
      */
     private synchronized void startPolling() {
-        stopPolling();
+        ScheduledFuture<?> pollingTask = this.pollingTask;
+        // status updates repeat while online, which must not keep pushing the first poll out
+        if (pollingTask != null && !pollingTask.isDone()) {
+            return;
+        }
         Integer pollInterval = getPollInterval();
         if (pollInterval > 0) {
-            pollingTask = scheduler.scheduleWithFixedDelay(() -> {
+            // The first poll runs shortly after coming online, as the initial values come from the controller's cache
+            // and can be hours old. It waits a little so it does not compete with the reads made while connecting.
+            this.pollingTask = scheduler.scheduleWithFixedDelay(() -> {
                 if (getThing().getStatus() == ThingStatus.ONLINE) {
                     devices.values().forEach(deviceType -> deviceType.pollClusters());
                 }
-            }, pollInterval, pollInterval, TimeUnit.SECONDS);
+            }, Math.min(FIRST_POLL_DELAY_SECONDS, pollInterval), pollInterval, TimeUnit.SECONDS);
         }
     }
 
-    public void stopPolling() {
+    public synchronized void stopPolling() {
         ScheduledFuture<?> pollingTask = this.pollingTask;
         if (pollingTask != null) {
             pollingTask.cancel(true);

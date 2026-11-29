@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2010-2025 Contributors to the openHAB project
+ * Copyright (c) 2010-2026 Contributors to the openHAB project
  *
  * See the NOTICE file(s) distributed with this work for additional
  * information.
@@ -38,6 +38,8 @@ public class BenqProjectorBindingConstants {
 
     // Some Channel types
     public static final String CHANNEL_TYPE_POWER = "power";
+    public static final String CHANNEL_TYPE_FREEZE = "freeze";
+    public static final String CHANNEL_TYPE_BLANK = "blank";
 
     // Config properties
     public static final String THING_PROPERTY_HOST = "host";

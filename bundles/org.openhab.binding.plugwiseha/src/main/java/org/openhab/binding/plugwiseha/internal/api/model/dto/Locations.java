@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2010-2025 Contributors to the openHAB project
+ * Copyright (c) 2010-2026 Contributors to the openHAB project
  *
  * See the NOTICE file(s) distributed with this work for additional
  * information.
@@ -36,7 +36,9 @@ public class Locations extends PlugwiseHACollection<Location> {
                     originalLocationIsOlder = originalLocation.isOlderThan(location);
                 }
 
-                if (originalLocation != null && originalLocationIsOlder) {
+                if (originalLocation == null) {
+                    this.put(id, location);
+                } else if (originalLocationIsOlder) {
                     PointLogs updatedPointLogs = location.getPointLogs();
                     if (updatedPointLogs != null) {
                         updatedPointLogs.merge(originalLocation.getPointLogs());

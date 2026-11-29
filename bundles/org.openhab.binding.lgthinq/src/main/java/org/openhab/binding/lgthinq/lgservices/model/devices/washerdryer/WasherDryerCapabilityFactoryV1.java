@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2010-2025 Contributors to the openHAB project
+ * Copyright (c) 2010-2026 Contributors to the openHAB project
  *
  * See the NOTICE file(s) distributed with this work for additional
  * information.
@@ -12,6 +12,7 @@
  */
 package org.openhab.binding.lgthinq.lgservices.model.devices.washerdryer;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -66,7 +67,7 @@ public class WasherDryerCapabilityFactoryV1 extends AbstractWasherDryerCapabilit
 
     @Override
     protected String getProcessStateNodeName() {
-        return "PreState";
+        return "ProcessState";
     }
 
     @Override
@@ -133,6 +134,11 @@ public class WasherDryerCapabilityFactoryV1 extends AbstractWasherDryerCapabilit
     @Override
     protected String getDryLevelNodeName() {
         return "DryLevel";
+    }
+
+    @Override
+    protected Collection<String> getOptionFeatureNodeNames() {
+        return List.of();
     }
 
     @Override

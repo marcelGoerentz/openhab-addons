@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2010-2025 Contributors to the openHAB project
+ * Copyright (c) 2010-2026 Contributors to the openHAB project
  *
  * See the NOTICE file(s) distributed with this work for additional
  * information.
@@ -33,7 +33,7 @@ import org.openhab.binding.shelly.internal.api1.Shelly1ApiJsonDTO.ShellyOtaCheck
 import org.openhab.binding.shelly.internal.api1.Shelly1ApiJsonDTO.ShellySettingsLogin;
 import org.openhab.binding.shelly.internal.api1.Shelly1CoapJSonDTO;
 import org.openhab.binding.shelly.internal.api1.Shelly1HttpApi;
-import org.openhab.binding.shelly.internal.config.ShellyThingConfiguration;
+import org.openhab.binding.shelly.internal.config.ShellyApiConfiguration;
 import org.openhab.binding.shelly.internal.handler.ShellyManagerInterface;
 import org.openhab.binding.shelly.internal.provider.ShellyTranslationProvider;
 import org.openhab.core.thing.ThingStatusDetail;
@@ -51,8 +51,10 @@ public class ShellyManagerActionPage extends ShellyManagerPage {
     private final Logger logger = LoggerFactory.getLogger(ShellyManagerActionPage.class);
 
     public ShellyManagerActionPage(ConfigurationAdmin configurationAdmin, ShellyTranslationProvider translationProvider,
-            HttpClient httpClient, String localIp, int localPort, ShellyHandlerFactory handlerFactory) {
-        super(configurationAdmin, translationProvider, httpClient, localIp, localPort, handlerFactory);
+            HttpClient httpClient, String localIp, int localPort, ShellyHandlerFactory handlerFactory,
+            ShellyManagerCache<String, FwRepoEntry> firmwareRepo, ShellyManagerCache<String, FwArchList> firmwareArch) {
+        super(configurationAdmin, translationProvider, httpClient, localIp, localPort, handlerFactory, firmwareRepo,
+                firmwareArch);
     }
 
     @Override
@@ -81,7 +83,7 @@ public class ShellyManagerActionPage extends ShellyManagerPage {
             String serviceName = getValue(properties, PROPERTY_SERVICE_NAME);
             String message = "";
 
-            ShellyThingConfiguration config = getThingConfig(th, properties);
+            ShellyApiConfiguration config = th.getApiConfig();
             ShellyDeviceProfile profile = th.getProfile();
             ShellyApiInterface api = th.getApi();
             new Shelly1HttpApi(uid, config, httpClient);
@@ -113,7 +115,9 @@ public class ShellyManagerActionPage extends ShellyManagerPage {
                     break;
                 case ACTION_PROTECT:
                     // Get device settings
-                    if (config.userId.isEmpty() || config.password.isEmpty()) {
+                    String userId = config.getUserId();
+                    String password = config.getPassword();
+                    if (userId.isBlank() || password.isBlank()) {
                         message = getMessageP("action.protect.id-missing", MCWARNING);
                         break;
                     }
@@ -121,12 +125,11 @@ public class ShellyManagerActionPage extends ShellyManagerPage {
                     if (!"yes".equalsIgnoreCase(update)) {
                         ShellySettingsLogin status = api.getLoginSettings();
                         message = getMessage("action.protect.status", getBool(status.enabled) ? "enabled" : "disabled",
-                                status.username)
-                                + getMessageP("action.protect.new", MCINFO, config.userId, config.password);
+                                status.username) + getMessageP("action.protect.new", MCINFO, userId, password);
                         actionUrl = buildActionUrl(uid, action);
                     } else {
-                        api.setLoginCredentials(config.userId, config.password);
-                        message = getMessageP("action.protect.confirm", MCINFO, config.userId, config.password);
+                        api.setLoginCredentials(userId, password);
+                        message = getMessageP("action.protect.confirm", MCINFO, userId, password);
                         refreshTimer = 3;
                     }
                     break;
@@ -220,6 +223,22 @@ public class ShellyManagerActionPage extends ShellyManagerPage {
                         }, "OH-binding-" + ShellyBindingConstants.BINDING_ID + "-" + uid + "-setDebug").start();
 
                         message = getMessage("action.debug-confirm", enable ? "enabled" : "disabled");
+                        refreshTimer = 3;
+                    }
+                    break;
+                case ACTION_ENDEBUGLOG:
+                case ACTION_DISDEBUGLOG:
+                    boolean enableDebugLog = ACTION_ENDEBUGLOG.equalsIgnoreCase(action);
+                    if (!"yes".equalsIgnoreCase(update)) {
+                        message = getMessage(enableDebugLog ? "action.debuglog-enable" : "action.debuglog-disable");
+                        actionUrl = buildActionUrl(uid, action);
+                    } else {
+                        try {
+                            api.setDebugLogEnabled(enableDebugLog);
+                            message = getMessage("action.debuglog-confirm", enableDebugLog ? "enabled" : "disabled");
+                        } catch (ShellyApiException e) {
+                            message = getMessage("action.debuglog-failed", e.toString());
+                        }
                         refreshTimer = 3;
                     }
                     break;
@@ -425,13 +444,17 @@ public class ShellyManagerActionPage extends ShellyManagerPage {
 
         if (!gen2 && profile.extFeatures) {
             list.put(ACTION_OTACHECK, "Check for Update");
-            boolean debug_enable = getBool(profile.settings.debugEnable);
-            list.put(!debug_enable ? ACTION_ENDEBUG : ACTION_DISDEBUG,
-                    !debug_enable ? "Enable Debug" : "Disable Debug");
-            if (debug_enable) {
+            boolean debugEnable = getBool(profile.settings.debugEnable);
+            list.put(!debugEnable ? ACTION_ENDEBUG : ACTION_DISDEBUG, !debugEnable ? "Enable Debug" : "Disable Debug");
+            if (debugEnable) {
                 list.put(ACTION_GETDEB, "Get Debug log");
                 list.put(ACTION_GETDEB1, "Get Debug log1");
             }
+        }
+        if (profile.capDebugLog) {
+            // Live device state isn't tracked in the profile, so offer both actions unconditionally
+            list.put(ACTION_ENDEBUGLOG, "Enable Debug Log Streaming");
+            list.put(ACTION_DISDEBUGLOG, "Disable Debug Log Streaming");
         }
 
         return list;

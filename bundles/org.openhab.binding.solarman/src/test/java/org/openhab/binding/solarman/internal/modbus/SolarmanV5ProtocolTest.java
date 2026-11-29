@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2010-2025 Contributors to the openHAB project
+ * Copyright (c) 2010-2026 Contributors to the openHAB project
  *
  * See the NOTICE file(s) distributed with this work for additional
  * information.
@@ -19,8 +19,6 @@ import static org.mockito.Mockito.when;
 
 import java.util.Map;
 
-import javax.validation.constraints.NotNull;
-
 import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.eclipse.jdt.annotation.Nullable;
 import org.junit.jupiter.api.Test;
@@ -29,6 +27,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.openhab.binding.solarman.internal.SolarmanLoggerConfiguration;
 import org.openhab.binding.solarman.internal.SolarmanLoggerMode;
 import org.openhab.binding.solarman.internal.modbus.exception.SolarmanException;
+
+import jakarta.validation.constraints.NotNull;
 
 /**
  * @author Catalin Sanda - Initial contribution
@@ -45,8 +45,19 @@ class SolarmanV5ProtocolTest {
     private SolarmanV5Protocol solarmanV5Protocol = new SolarmanV5Protocol(loggerConfiguration);
 
     @Test
+    void testBuildModbusReadHoldingRegistersFrame() {
+        byte[] modbusFrame = solarmanV5Protocol.buildModbusReadHoldingRegistersFrame((byte) 0x01, (byte) 0x03, 0x0000,
+                0x0021);
+        byte[] expectedFrame = { (byte) 0x01, (byte) 0x03, (byte) 0x00, (byte) 0x00, (byte) 0x00, (byte) 0x21,
+                (byte) 0x85, (byte) 0xD2 };
+        assertArrayEquals(modbusFrame, expectedFrame);
+    }
+
+    @Test
     void testbuildSolarmanV5Frame() {
-        byte[] requestFrame = solarmanV5Protocol.buildSolarmanV5Frame((byte) 0x03, 0x0000, 0x0020);
+        byte[] modbusFrame = solarmanV5Protocol.buildModbusReadHoldingRegistersFrame((byte) 0x01, (byte) 0x03, 0x0000,
+                0x0021);
+        byte[] requestFrame = solarmanV5Protocol.buildSolarmanV5Frame(modbusFrame);
 
         byte[] expectedFrame = { (byte) 0xA5, (byte) 0x17, (byte) 0x00, (byte) 0x10, (byte) 0x45, (byte) 0x00,
                 (byte) 0x00, (byte) 0xD2, (byte) 0x02, (byte) 0x96, (byte) 0x49, (byte) 0x02, (byte) 0x00, (byte) 0x00,

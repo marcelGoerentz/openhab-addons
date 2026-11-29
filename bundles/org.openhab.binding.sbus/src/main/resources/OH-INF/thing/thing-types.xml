@@ -36,13 +36,44 @@
 		</config-description>
 	</thing-type>
 
-	<!-- Temperature Device -->
+	<!-- Temperature Sensor Device -->
+	<thing-type id="temperature-sensor">
+		<supported-bridge-type-refs>
+			<bridge-type-ref id="udp"/>
+		</supported-bridge-type-refs>
+		<label>Temperature Sensor</label>
+		<description>Sbus temperature sensor</description>
+		<semantic-equipment-tag>TemperatureSensor</semantic-equipment-tag>
+		<config-description>
+			<parameter name="subnetId" type="integer">
+				<label>SubnetId</label>
+				<description>Slave subnet id. Can take any value between 1 and 255. 255 for broadcast.</description>
+				<default>1</default>
+				<options>
+					<option value="1">1</option>
+					<option value="255">255</option>
+				</options>
+			</parameter>
+			<parameter name="id" type="integer" required="true">
+				<label>Device ID</label>
+				<description>The ID of the Sbus device</description>
+			</parameter>
+			<parameter name="refresh" type="integer">
+				<label>Refresh Interval</label>
+				<description>Refresh interval in seconds</description>
+				<default>30</default>
+				<unitLabel>s</unitLabel>
+			</parameter>
+		</config-description>
+	</thing-type>
+
+	<!-- Temperature Device (Deprecated - use temperature-sensor instead) -->
 	<thing-type id="temperature">
 		<supported-bridge-type-refs>
 			<bridge-type-ref id="udp"/>
 		</supported-bridge-type-refs>
-		<label>Sbus Temperature Sensor</label>
-		<description>Sbus temperature sensor device</description>
+		<label>Sbus Temperature Sensor (Deprecated)</label>
+		<description>Sbus temperature sensor device (deprecated, use temperature-sensor instead)</description>
 		<semantic-equipment-tag>TemperatureSensor</semantic-equipment-tag>
 		<config-description>
 			<parameter name="subnetId" type="integer">
@@ -107,6 +138,15 @@
 		<description>Sbus contact sensor device</description>
 		<semantic-equipment-tag>ContactSensor</semantic-equipment-tag>
 		<config-description>
+			<parameter name="type" type="text">
+				<label>Device Type</label>
+				<description>Type of contact sensor device</description>
+				<options>
+					<option value="012c">012C (Dry Contact Sensor)</option>
+					<option value="02ca">02CA (Multi-Sensor)</option>
+				</options>
+				<default>012c</default>
+			</parameter>
 			<parameter name="subnetId" type="integer">
 				<label>SubnetId</label>
 				<description>Slave subnet id. Can take any value between 1 and 255. 255 for broadcast.</description>
@@ -135,7 +175,7 @@
 			<bridge-type-ref id="udp"/>
 		</supported-bridge-type-refs>
 		<label>Motion Sensor</label>
-		<description>Sbus motion sensor device (9-in-1 devices)</description>
+		<description>Sbus motion sensor device </description>
 		<semantic-equipment-tag>MotionDetector</semantic-equipment-tag>
 		<config-description>
 			<parameter name="subnetId" type="integer">
@@ -166,8 +206,8 @@
 			<bridge-type-ref id="udp"/>
 		</supported-bridge-type-refs>
 		<label>Lux Sensor</label>
-		<description>Sbus light level sensor device (9-in-1 devices)</description>
-		<semantic-equipment-tag>IlluminanceSensor</semantic-equipment-tag>
+		<description>Sbus light level sensor device </description>
+		<semantic-equipment-tag>Sensor</semantic-equipment-tag>
 		<config-description>
 			<parameter name="subnetId" type="integer">
 				<label>SubnetId</label>
@@ -191,6 +231,40 @@
 		</config-description>
 	</thing-type>
 
+	<!-- Date/Time Device -->
+	<thing-type id="date">
+		<supported-bridge-type-refs>
+			<bridge-type-ref id="udp"/>
+		</supported-bridge-type-refs>
+		<label>Date/Time</label>
+		<description>Sbus device supporting date/time read and write operations</description>
+		<semantic-equipment-tag>NetworkAppliance</semantic-equipment-tag>
+		<channels>
+			<channel id="datetime" typeId="datetime-channel"/>
+		</channels>
+		<config-description>
+			<parameter name="subnetId" type="integer">
+				<label>SubnetId</label>
+				<description>Slave subnet id. Can take any value between 1 and 255. 255 for broadcast.</description>
+				<default>1</default>
+				<options>
+					<option value="1">1</option>
+					<option value="255">255</option>
+				</options>
+			</parameter>
+			<parameter name="id" type="integer" required="true">
+				<label>Device ID</label>
+				<description>The ID of the Sbus device</description>
+			</parameter>
+			<parameter name="refresh" type="integer">
+				<label>Refresh Interval</label>
+				<description>Refresh interval in seconds</description>
+				<default>0</default>
+				<unitLabel>s</unitLabel>
+			</parameter>
+		</config-description>
+	</thing-type>
+
 	<!-- Channel Types -->
 	<channel-type id="switch-channel">
 		<item-type>Switch</item-type>
@@ -198,8 +272,8 @@
 		<description>Switch state (ON/OFF)</description>
 		<category>Switch</category>
 		<tags>
-			<tag>Switch</tag>
-			<tag>Power</tag>
+			<point>Switch</point>
+			<property>Power</property>
 		</tags>
 		<config-description>
 			<parameter name="channelNumber" type="integer" required="true">
@@ -215,8 +289,8 @@
 		<description>Dimmer state (0-100%)</description>
 		<category>DimmableLight</category>
 		<tags>
-			<tag>Control</tag>
-			<tag>Brightness</tag>
+			<point>Control</point>
+			<property>Brightness</property>
 		</tags>
 		<config-description>
 			<parameter name="channelNumber" type="integer" required="true">
@@ -239,8 +313,8 @@
 		<description>Rollershutter control (UP/DOWN) - controls two opposite channels</description>
 		<category>Blinds</category>
 		<tags>
-			<tag>Control</tag>
-			<tag>OpenLevel</tag>
+			<point>Control</point>
+			<property>OpenLevel</property>
 		</tags>
 		<config-description>
 			<parameter name="channelNumber" type="integer" required="true">
@@ -260,8 +334,8 @@
 		<description>Temperature reading from the device</description>
 		<category>Temperature</category>
 		<tags>
-			<tag>Measurement</tag>
-			<tag>Temperature</tag>
+			<point>Measurement</point>
+			<property>Temperature</property>
 		</tags>
 		<state readOnly="true" pattern="%.1f %unit%"/>
 		<config-description>
@@ -287,8 +361,8 @@
 		<description>Color control</description>
 		<category>ColorLight</category>
 		<tags>
-			<tag>Control</tag>
-			<tag>Color</tag>
+			<point>Control</point>
+			<property>Color</property>
 		</tags>
 		<config-description>
 			<parameter name="channelNumber" type="integer" required="true">
@@ -310,8 +384,8 @@
 		<description>Contact state (OPEN/CLOSED)</description>
 		<category>Contact</category>
 		<tags>
-			<tag>Status</tag>
-			<tag>OpenState</tag>
+			<point>Status</point>
+			<property>OpenState</property>
 		</tags>
 		<state readOnly="true"/>
 		<config-description>
@@ -328,22 +402,48 @@
 		<description>Motion detection state (ON=motion detected, OFF=no motion)</description>
 		<category>Motion</category>
 		<tags>
-			<tag>Status</tag>
-			<tag>Motion</tag>
+			<point>Status</point>
+			<property>Motion</property>
 		</tags>
 		<state readOnly="true"/>
+		<config-description>
+			<parameter name="channelNumber" type="integer">
+				<label>Channel Number</label>
+				<description>The physical channel number on the Sbus device</description>
+				<default>1</default>
+			</parameter>
+		</config-description>
 	</channel-type>
 
 	<channel-type id="lux-channel">
-		<item-type>Number</item-type>
+		<item-type unitHint="lx">Number:Illuminance</item-type>
 		<label>Light Level</label>
 		<description>Light level in LUX units</description>
 		<category>Sun</category>
 		<tags>
-			<tag>Measurement</tag>
-			<tag>Light</tag>
+			<point>Measurement</point>
+			<property>Illuminance</property>
 		</tags>
-		<state readOnly="true" pattern="%.0f lux"/>
+		<state readOnly="true" pattern="%.0f %unit%"/>
+		<config-description>
+			<parameter name="channelNumber" type="integer">
+				<label>Channel Number</label>
+				<description>The physical channel number on the Sbus device</description>
+				<default>1</default>
+			</parameter>
+		</config-description>
+	</channel-type>
+
+	<channel-type id="datetime-channel">
+		<item-type>DateTime</item-type>
+		<label>Date and Time</label>
+		<description>Current date and time on the device</description>
+		<category>Time</category>
+		<tags>
+			<point>Status</point>
+			<property>Timestamp</property>
+		</tags>
+		<state pattern="%1$tY-%1$tm-%1$td %1$tH:%1$tM:%1$tS"/>
 	</channel-type>
 
 </thing:thing-descriptions>

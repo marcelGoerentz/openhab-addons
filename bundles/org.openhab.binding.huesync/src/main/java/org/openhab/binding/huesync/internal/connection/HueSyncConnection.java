@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2010-2025 Contributors to the openHAB project
+ * Copyright (c) 2010-2026 Contributors to the openHAB project
  *
  * See the NOTICE file(s) distributed with this work for additional
  * information.
@@ -16,19 +16,17 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.security.cert.CertificateException;
-import java.util.Optional;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.eclipse.jdt.annotation.Nullable;
+import org.eclipse.jetty.client.AuthenticationStore;
+import org.eclipse.jetty.client.ContentResponse;
 import org.eclipse.jetty.client.HttpClient;
 import org.eclipse.jetty.client.HttpResponseException;
-import org.eclipse.jetty.client.api.AuthenticationStore;
-import org.eclipse.jetty.client.api.ContentResponse;
-import org.eclipse.jetty.client.util.StringContentProvider;
-import org.eclipse.jetty.http.HttpHeader;
+import org.eclipse.jetty.client.StringRequestContent;
 import org.eclipse.jetty.http.HttpMethod;
 import org.eclipse.jetty.http.HttpStatus;
 import org.eclipse.jetty.http.MimeTypes;
@@ -49,7 +47,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 /**
  * 
  * @author Patrik Gfeller - Initial Contribution
- * @author Patrik Gfeller - Issue #18376, Fix/improve log message and exception handling
+ * @author Patrik Gfeller - Issue #18376, Exception message is not resolved using language resource strings
  */
 @NonNullByDefault
 public class HueSyncConnection {
@@ -71,7 +69,7 @@ public class HueSyncConnection {
     private final HttpClient httpClient;
     private final URI deviceUri;
 
-    private Optional<HueSyncAuthenticationResult> authentication = Optional.empty();
+    private @Nullable HueSyncAuthenticationResult authentication = null;
 
     private class Request {
 
@@ -100,8 +98,7 @@ public class HueSyncConnection {
 
             var request = httpClient.newRequest(uri).method(method).timeout(1, TimeUnit.SECONDS);
             if (!payload.isBlank()) {
-                request.header(HttpHeader.CONTENT_TYPE, MimeTypes.Type.APPLICATION_JSON_UTF_8.toString())
-                        .content(new StringContentProvider(payload));
+                request.body(new StringRequestContent(MimeTypes.Type.APPLICATION_JSON_UTF_8.asString(), payload));
             }
 
             return request.send();
@@ -132,8 +129,8 @@ public class HueSyncConnection {
         if (!id.isBlank() && !token.isBlank()) {
             this.registrationId = id;
 
-            this.authentication = Optional.of(new HueSyncAuthenticationResult(this.deviceUri, token));
-            this.httpClient.getAuthenticationStore().addAuthenticationResult(this.authentication.get());
+            this.authentication = new HueSyncAuthenticationResult(this.deviceUri, token);
+            this.httpClient.getAuthenticationStore().addAuthenticationResult(this.authentication);
         }
     }
 
@@ -153,7 +150,7 @@ public class HueSyncConnection {
     }
 
     protected boolean isRegistered() {
-        return this.authentication.isPresent();
+        return this.authentication != null;
     }
 
     protected void unregisterDevice() throws HueSyncConnectionException {
@@ -243,7 +240,7 @@ public class HueSyncConnection {
         this.httpClient.setAuthenticationStore(store);
 
         this.registrationId = "";
-        this.authentication = Optional.empty();
+        this.authentication = null;
     }
 
     // #endregion

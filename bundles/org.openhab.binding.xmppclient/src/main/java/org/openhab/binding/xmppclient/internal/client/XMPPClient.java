@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2010-2025 Contributors to the openHAB project
+ * Copyright (c) 2010-2026 Contributors to the openHAB project
  *
  * See the NOTICE file(s) distributed with this work for additional
  * information.
@@ -32,6 +32,8 @@ import org.jivesoftware.smack.chat2.Chat;
 import org.jivesoftware.smack.chat2.ChatManager;
 import org.jivesoftware.smack.chat2.IncomingChatMessageListener;
 import org.jivesoftware.smack.packet.Message;
+import org.jivesoftware.smack.sasl.SASLMechanism;
+import org.jivesoftware.smack.sasl.core.SCRAMSHA1Mechanism;
 import org.jivesoftware.smack.tcp.XMPPTCPConnection;
 import org.jivesoftware.smack.tcp.XMPPTCPConnectionConfiguration;
 import org.jivesoftware.smackx.disco.ServiceDiscoveryManager;
@@ -93,14 +95,21 @@ public class XMPPClient implements IncomingChatMessageListener, ConnectionListen
         }
 
         XMPPTCPConnectionConfiguration config;
+
         try {
-            config = XMPPTCPConnectionConfiguration.builder() //
+            var configBuilder = XMPPTCPConnectionConfiguration.builder() //
                     .setHost(serverHost) //
                     .setPort(port) //
                     .setUsernameAndPassword(login, password) //
                     .setXmppDomain(domain) //
-                    .setSecurityMode(securityMode)//
-                    .build();
+                    .setSecurityMode(securityMode) //
+                    .addEnabledSaslMechanism(SCRAMSHA1Mechanism.NAME);
+
+            if (securityMode == SecurityMode.required) {
+                configBuilder.addEnabledSaslMechanism(SASLMechanism.PLAIN);
+            }
+
+            config = configBuilder.build();
         } catch (XmppStringprepException e) {
             throw new XMPPClientConfigException(Objects.requireNonNullElse(e.getMessage(), "Unknown error message"));
         }
@@ -118,7 +127,7 @@ public class XMPPClient implements IncomingChatMessageListener, ConnectionListen
 
         try {
             connectionLocal.connect().login();
-        } catch (InterruptedException | XMPPException | SmackException | IOException e) {
+        } catch (InterruptedException | XMPPException | SmackException | IOException | IllegalStateException e) {
             throw new XMPPClientException(Objects.requireNonNullElse(e.getMessage(), "Unknown error message"),
                     e.getCause());
         }
@@ -130,7 +139,6 @@ public class XMPPClient implements IncomingChatMessageListener, ConnectionListen
         MultiUserChatManager multiUserChatManager = MultiUserChatManager.getInstanceFor(connection);
         multiUserChatManager.setAutoJoinOnReconnect(true);
         this.multiUserChatManager = multiUserChatManager;
-        httpFileUploadManager = HttpFileUploadManager.getInstanceFor(connection);
     }
 
     public void disconnect() {
@@ -188,21 +196,71 @@ public class XMPPClient implements IncomingChatMessageListener, ConnectionListen
     }
 
     public void sendImageByHTTP(String to, String filename) {
-        if (connection == null) {
-            logger.warn("XMPP connection is null");
+        if (connection == null || !connection.isAuthenticated()) {
+            logger.warn("XMPP connection is null or not authenticated");
             return;
         }
-        HttpFileUploadManager httpFileUploadManagerLocal = httpFileUploadManager;
-        if (httpFileUploadManagerLocal == null) {
-            logger.warn("XMPP httpFileUploadManager is null");
+
+        ChatManager chatManager = this.chatManager;
+        if (chatManager == null) {
+            eventListener.onErrorEvent("XMPP chatManager is null");
             return;
         }
+
+        File file = new File(filename);
+        if (!file.isFile() || !file.canRead()) {
+            logger.warn("XMPP image file does not exist or is not readable: {}", filename);
+            return;
+        }
+
+        HttpFileUploadManager uploadManager = httpFileUploadManager;
+        if (uploadManager == null) {
+            httpFileUploadManager = uploadManager = HttpFileUploadManager.getInstanceFor(connection);
+        }
+
+        if (uploadManager == null) {
+            logger.warn("XMPP HttpFileUploadManager is null");
+            return;
+        }
+
         try {
-            URL u = httpFileUploadManagerLocal.uploadFile(new File(filename));
-            // Use Stanza oob
-            this.sendMessage(to, u.toString());
-        } catch (XMPPException.XMPPErrorException | SmackException | InterruptedException | IOException e) {
-            logger.warn("XMPP HTTP image sending error", e);
+            // Force discovery instead of assuming it already happened
+            if (!uploadManager.isUploadServiceDiscovered()) {
+                boolean discovered = uploadManager.discoverUploadService();
+                logger.debug("XMPP HTTP upload discovered: {}", discovered);
+            }
+
+            if (!uploadManager.isUploadServiceDiscovered()) {
+                logger.warn("XMPP server does not provide XEP-0363 HTTP File Upload");
+                return;
+            }
+
+            logger.debug("XMPP HTTP upload service: {}", uploadManager.getDefaultUploadService());
+
+            URL url = uploadManager.uploadFile(file);
+
+            EntityBareJid jid = JidCreate.entityBareFrom(to);
+
+            Message message = connection.getStanzaFactory().buildMessageStanza() //
+                    .to(jid).ofType(Message.Type.chat) //
+                    .setBody(url.toString()) //
+                    .addExtension(new OobExtension(url.toString(), file.getName())) //
+                    .build();
+
+            chatManager.chatWith(jid).send(message);
+        } catch (XMPPException.XMPPErrorException e) {
+            logger.warn("XMPP HTTP upload rejected by server: {}", e.getMessage(), e);
+        } catch (SmackException.NoResponseException e) {
+            logger.warn("XMPP HTTP upload timed out while discovering service or requesting slot", e);
+        } catch (SmackException.NotConnectedException e) {
+            logger.warn("XMPP HTTP upload failed because connection is not active", e);
+        } catch (SmackException e) {
+            logger.warn("XMPP HTTP upload failed: {}", e.getMessage(), e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            logger.warn("XMPP HTTP upload interrupted", e);
+        } catch (IOException e) {
+            logger.warn("XMPP HTTP upload I/O error", e);
         }
     }
 

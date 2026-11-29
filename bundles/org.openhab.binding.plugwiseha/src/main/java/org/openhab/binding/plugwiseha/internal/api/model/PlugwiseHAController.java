@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2010-2025 Contributors to the openHAB project
+ * Copyright (c) 2010-2026 Contributors to the openHAB project
  *
  * See the NOTICE file(s) distributed with this work for additional
  * information.
@@ -106,8 +106,11 @@ public class PlugwiseHAController {
      * 
      * @throws PlugwiseHAException
      */
-    public void refresh() throws PlugwiseHAException {
-        domainObjects = this.getUpdatedDomainObjects();
+    public synchronized void refresh() throws PlugwiseHAException {
+        DomainObjects updatedDomainObjects = getUpdatedDomainObjects();
+        if (updatedDomainObjects != null) {
+            domainObjects = updatedDomainObjects;
+        }
     }
 
     // Public API methods

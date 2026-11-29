@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2010-2025 Contributors to the openHAB project
+ * Copyright (c) 2010-2026 Contributors to the openHAB project
  *
  * See the NOTICE file(s) distributed with this work for additional
  * information.
@@ -24,12 +24,13 @@ import org.eclipse.jdt.annotation.NonNullByDefault;
 public enum AuthState {
 
     /**
-     * Authentication was not tried yet.
+     * Authentication was not tried yet, or has to be repeated.
      */
     INITIAL,
 
     /**
-     * Entered credentials (apple id / password) are invalid.
+     * Apple rejected the login, e.g. because the entered credentials (apple id / password) are invalid. The login is
+     * not retried before the configuration changes.
      */
     USER_PW_INVALID,
 

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2010-2025 Contributors to the openHAB project
+ * Copyright (c) 2010-2026 Contributors to the openHAB project
  *
  * See the NOTICE file(s) distributed with this work for additional
  * information.
@@ -25,7 +25,6 @@ import org.eclipse.jdt.annotation.Nullable;
 import org.openhab.binding.netatmo.internal.api.NetatmoException;
 import org.openhab.binding.netatmo.internal.api.WeatherApi;
 import org.openhab.binding.netatmo.internal.api.data.NetatmoConstants.MeasureClass;
-import org.openhab.binding.netatmo.internal.api.dto.Device;
 import org.openhab.binding.netatmo.internal.api.dto.NAObject;
 import org.openhab.binding.netatmo.internal.config.MeasureConfiguration;
 import org.openhab.binding.netatmo.internal.handler.CommonInterface;
@@ -58,7 +57,7 @@ public class MeasureCapability extends CacheCapability<WeatherApi> {
     }
 
     @Override
-    protected void updateNADevice(Device newData) {
+    protected void internalSetNewData(Object newData) {
         // Resolution of issue #15684 :
         // Do not transfer newData to superclass - MeasureCapability pulls its own data based on measurement channels
         // configuration and store them in 'measures' for the channel helper.

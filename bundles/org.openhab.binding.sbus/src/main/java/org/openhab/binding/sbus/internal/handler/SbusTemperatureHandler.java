@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2010-2025 Contributors to the openHAB project
+ * Copyright (c) 2010-2026 Contributors to the openHAB project
  *
  * See the NOTICE file(s) distributed with this work for additional
  * information.
@@ -54,7 +54,7 @@ public class SbusTemperatureHandler extends AbstractSbusHandler {
             // Channels are already defined in thing-types.xml, just validate their configuration
             TemperatureChannelConfig channelConfig = channel.getConfiguration().as(TemperatureChannelConfig.class);
             if (!channelConfig.isValid()) {
-                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR,
+                updateStatus(ThingStatusDetail.CONFIGURATION_ERROR,
                         "@text/error.channel.invalid-number [\"" + channel.getUID().toString() + "\"]");
                 return;
             }
@@ -65,8 +65,7 @@ public class SbusTemperatureHandler extends AbstractSbusHandler {
     protected void pollDevice() {
         final SbusService adapter = super.sbusAdapter;
         if (adapter == null) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR,
-                    "@text/error.device.adapter-not-initialized");
+            updateStatus(ThingStatusDetail.CONFIGURATION_ERROR, "@text/error.device.adapter-not-initialized");
             return;
         }
 
@@ -81,8 +80,7 @@ public class SbusTemperatureHandler extends AbstractSbusHandler {
 
             updateStatus(ThingStatus.ONLINE);
         } catch (IllegalStateException e) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                    "@text/error.device.communication");
+            updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, "@text/error.device.communication");
             logger.warn("Error polling temperature device {}: {}", getThing().getUID(), e.getMessage());
         }
     }
@@ -138,7 +136,8 @@ public class SbusTemperatureHandler extends AbstractSbusHandler {
         // Execute transaction and parse response
         SbusResponse response = adapter.executeTransaction(request);
         if (!(response instanceof ReadTemperatureResponse tempResponse)) {
-            throw new IllegalStateException("Unexpected response type: " + response.getClass().getSimpleName());
+            throw new IllegalStateException(
+                    "Unexpected response type: " + (response != null ? response.getClass().getSimpleName() : "null"));
         }
         InputRegister[] registers = tempResponse.getRegisters();
         float[] temperatures = new float[registers.length];
