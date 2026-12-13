@@ -12,14 +12,11 @@
  */
 package org.openhab.binding.easyfamily.internal.httpclient;
 
+import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.zip.DataFormatException;
 import java.util.zip.Inflater;
@@ -51,9 +48,6 @@ public class EasyFamilyHttpClient {
     private final EasyFamilyConfiguration config;
     private final String uri;
 
-    private final @Nullable ScheduledFuture<?> timer;
-    private boolean readyToSend = true;
-
     public boolean isClosed = false;
 
     public EasyFamilyHttpClient(EasyFamilyConfiguration config) {
@@ -61,10 +55,11 @@ public class EasyFamilyHttpClient {
         StringBuilder uriBuilder = new StringBuilder().append("http");
         if (config.encryption) {
             this.client = setUpHttpsClient();
-            uriBuilder.append("s://");
+            uriBuilder.append("s");
         } else {
             this.client = new HttpClient();
         }
+        uriBuilder.append("://");
         uriBuilder.append(config.ipAddress);
         if ((config.encryption && config.port != 443) || (!config.encryption && config.port != 80)) {
             uriBuilder.append(":").append(config.port);
@@ -75,13 +70,7 @@ public class EasyFamilyHttpClient {
         } catch (Exception e) {
             logger.error("Couldn't start Client! Exception: {}", e.toString());
             isClosed = true;
-            timer = null;
-            return;
         }
-
-        Runnable runnable = () -> readyToSend = true;
-        ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
-        timer = scheduler.scheduleWithFixedDelay(runnable, 50, 50, TimeUnit.MILLISECONDS);
     }
 
     private HttpClient setUpHttpsClient() {
@@ -105,22 +94,19 @@ public class EasyFamilyHttpClient {
 
     public synchronized EasyFamilyHttpResponse sendMsg(String path)
             throws InterruptedException, TimeoutException, ExecutionException, URISyntaxException, DataFormatException {
-        if (!readyToSend) {
-            Thread.sleep(50);
-        }
-        Request request = setRequset(path);
+        Request request = setRequest(path);
         ContentResponse response = request.send();
-        readyToSend = false;
-        if (path.contains("xml")) {
-            return new EasyFamilyHttpResponse(decompressResponse(response.getContent()), response.getStatus());
+        int status = response.getStatus();
+        if (path.contains("xml") && status >= 200 && status < 300) {
+            return new EasyFamilyHttpResponse(decompressResponse(response.getContent()), status);
         } else {
             String tmp = response.getContentAsString();
             String content = tmp != null ? tmp : "";
-            return new EasyFamilyHttpResponse(content, response.getStatus());
+            return new EasyFamilyHttpResponse(content, status);
         }
     }
 
-    private Request setRequset(String path) throws URISyntaxException {
+    private Request setRequest(String path) throws URISyntaxException {
         Request request = client.newRequest(new URI(uri + path));
         request.method(HttpMethod.GET);
         request.version(HttpVersion.HTTP_1_1);
@@ -133,18 +119,53 @@ public class EasyFamilyHttpClient {
     }
 
     private String decompressResponse(byte @Nullable [] compressed) throws DataFormatException {
-        String content = "";
-        if (compressed != null) {
-            Inflater decomp = new Inflater(true);
-            decomp.setInput(compressed);
-            int decompressLength = compressed.length * 7;
-            byte[] decompressed = new byte[decompressLength];
-            int resultLength = decomp.inflate(decompressed);
-            content = Jsoup.parse(new String(decompressed, 0, resultLength, StandardCharsets.UTF_8)).body().toString()
-                    .replace("<body>", "").replace("</body>", "").strip();
-            decomp.end();
+        if (compressed == null || compressed.length == 0) {
+            return "";
         }
-        return content;
+        String uncompressed = new String(compressed, StandardCharsets.UTF_8).stripLeading();
+        if (uncompressed.startsWith("\uFEFF")) {
+            uncompressed = uncompressed.substring(1).stripLeading();
+        }
+        if (uncompressed.startsWith("<")) {
+            return normalizeXml(uncompressed);
+        }
+
+        try {
+            return normalizeXml(inflate(compressed, true));
+        } catch (DataFormatException rawDeflateException) {
+            try {
+                return normalizeXml(inflate(compressed, false));
+            } catch (DataFormatException zlibException) {
+                zlibException.addSuppressed(rawDeflateException);
+                throw zlibException;
+            }
+        }
+    }
+
+    private static String inflate(byte[] compressed, boolean nowrap) throws DataFormatException {
+        Inflater inflater = new Inflater(nowrap);
+        try {
+            inflater.setInput(compressed);
+            ByteArrayOutputStream output = new ByteArrayOutputStream(compressed.length * 2);
+            byte[] buffer = new byte[4096];
+            while (!inflater.finished()) {
+                int length = inflater.inflate(buffer);
+                if (length > 0) {
+                    output.write(buffer, 0, length);
+                } else if (inflater.needsInput() || inflater.needsDictionary()) {
+                    throw new DataFormatException("Compressed XML response ended before the stream was complete");
+                } else {
+                    throw new DataFormatException("Unable to make progress while decompressing the XML response");
+                }
+            }
+            return output.toString(StandardCharsets.UTF_8);
+        } finally {
+            inflater.end();
+        }
+    }
+
+    private static String normalizeXml(String xml) {
+        return Jsoup.parse(xml).body().toString().replace("<body>", "").replace("</body>", "").strip();
     }
 
     /**
@@ -162,10 +183,6 @@ public class EasyFamilyHttpClient {
         this.isClosed = true;
         try {
             stopClient();
-            ScheduledFuture<?> timer = this.timer;
-            if (timer != null) {
-                timer.cancel(true);
-            }
         } catch (Exception e) {
             logger.error("Couldn't close HttpClient! Exception: {}", e.toString());
         }
