@@ -1,5 +1,5 @@
 /**
- * Copyright (c) 2010-2023 Contributors to the openHAB project
+ * Copyright (c) 2010-2026 Contributors to the openHAB project
  *
  * See the NOTICE file(s) distributed with this work for additional
  * information.
@@ -13,11 +13,14 @@
 package org.openhab.binding.easyfamily.internal.operands;
 
 import static org.openhab.binding.easyfamily.internal.EasyFamilyBindingConstants.BINDING_ID;
+import static org.openhab.binding.easyfamily.internal.EasyFamilyBindingConstants.CHANNEL_STATE;
 import static org.openhab.binding.easyfamily.internal.EasyFamilyBindingConstants.ITEM_TYPE_SWITCH;
 
 import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.eclipse.jdt.annotation.Nullable;
 import org.openhab.binding.easyfamily.internal.EasyDevice;
+import org.openhab.binding.easyfamily.internal.channel.OperandAddress;
+import org.openhab.binding.easyfamily.internal.channel.OperandDefinition;
 import org.openhab.core.library.types.DecimalType;
 import org.openhab.core.library.types.OnOffType;
 import org.openhab.core.thing.Channel;
@@ -27,65 +30,134 @@ import org.openhab.core.thing.type.ChannelTypeUID;
 import org.openhab.core.types.State;
 
 /**
- * The {@link EasyFamilyOperand} is an abstract class for representing the available operands on the
- * device
- *
- * @author Marcel Goerentz - Initial contribution
+ * A configured EasyE4 operand channel, backed by its protocol definition and address.
  */
 @NonNullByDefault
-public abstract class EasyFamilyOperand implements OperandInterface {
+public class EasyFamilyOperand {
 
+    private final @Nullable OperandDefinition definition;
+    private final OperandAddress address;
     private final ChannelUID uid;
-    private final String channelID;
-    public int value;
-    protected final int number;
-    private final String channelType;
+    private int value;
 
-    EasyFamilyOperand(String channelType, int number, ChannelUID uid) {
-        this.number = number;
-        this.channelID = uid.getId();
+    EasyFamilyOperand(@Nullable OperandDefinition definition, OperandAddress address, ChannelUID uid) {
+        this.definition = definition;
+        this.address = address;
         this.uid = uid;
-        this.channelType = channelType;
-        this.value = 0;
-    }
-
-    public int getNumber() {
-        return number;
-    }
-
-    public abstract void setQueries(EasyDevice device);
-
-    /**
-     * Determine the State for the corresponding channel
-     *
-     * @return return the State with the correct Type
-     */
-    public State getState() {
-        if (ITEM_TYPE_SWITCH.equals(getAcceptedItemType())) {
-            return value == 0 ? OnOffType.OFF : OnOffType.ON;
-        } else {
-            return new DecimalType(this.value);
-        }
     }
 
     public String getChannelID() {
-        return this.channelID;
+        return uid.getId();
+    }
+
+    public int getNumber() {
+        return address.number();
+    }
+
+    public int getNetID() {
+        return address.netId();
     }
 
     public ChannelUID getUid() {
         return uid;
     }
 
-    @Nullable
-    public Channel createChannelFromOperand(String name) {
-        if (!(this instanceof EasyFamilyNullOperand)) {
-            ChannelTypeUID typeUID = new ChannelTypeUID(BINDING_ID, channelType);
-            String acceptedItemType = getAcceptedItemType();
-            if (!acceptedItemType.isEmpty()) {
-                return ChannelBuilder.create(uid, getAcceptedItemType()).withLabel(name).withType(typeUID).build();
+    public boolean isValid() {
+        @Nullable
+        OperandDefinition definition = this.definition;
+        return definition != null;
+    }
+
+    public boolean isWritable() {
+        @Nullable
+        OperandDefinition definition = this.definition;
+        if (definition == null) {
+            return false;
+        }
+        return definition.writable();
+    }
+
+    public boolean isNetworkOperand() {
+        @Nullable
+        OperandDefinition definition = this.definition;
+        if (definition == null) {
+            return false;
+        }
+        return definition.networkOperand();
+    }
+
+    public String getAcceptedItemType() {
+        @Nullable
+        OperandDefinition definition = this.definition;
+        return definition == null ? "" : definition.itemType();
+    }
+
+    public int getMaximumInstance() {
+        @Nullable
+        OperandDefinition definition = this.definition;
+        return definition == null ? 0 : definition.maximumInstance();
+    }
+
+    public String getWritePath() {
+        @Nullable
+        OperandDefinition definition = this.definition;
+        return definition == null ? "" : definition.writePath();
+    }
+
+    public String getWriteQuery() {
+        @Nullable
+        OperandDefinition definition = this.definition;
+        if (definition == null || !definition.writable()) {
+            return "";
+        }
+        if (definition.type().equals(CHANNEL_STATE)) {
+            return "?op=state&v1=";
+        }
+        StringBuilder query = new StringBuilder("?op=").append(definition.writeOperation()).append("&index=")
+                .append(address.number());
+        if (definition.networkOperand()) {
+            query.append("&netid=").append(address.netId() - 1);
+        }
+        return query.append("&val=").toString();
+    }
+
+    public void setQueries(EasyDevice device) {
+        @Nullable
+        OperandDefinition definition = this.definition;
+        if (definition == null) {
+            return;
+        }
+        switch (definition.queryGroup()) {
+            case IO -> device.queries.queryForIOs = true;
+            case MARKER -> {
+                device.queries.queryForMarkers = true;
+                device.queries.setMarkerRanger(rangeValue(definition));
+            }
+            case NET_MARKER -> {
+                device.queries.queryForNetMarkers = true;
+                device.queries.setNetMarkerRanger(rangeValue(definition));
+            }
+            case NONE -> {
             }
         }
-        return null;
+    }
+
+    public State getState() {
+        if (ITEM_TYPE_SWITCH.equals(getAcceptedItemType())) {
+            return value == 0 ? OnOffType.OFF : OnOffType.ON;
+        }
+        return new DecimalType(value);
+    }
+
+    @Nullable
+    public Channel createChannelFromOperand(String name) {
+        @Nullable
+        OperandDefinition definition = this.definition;
+        if (definition == null) {
+            return null;
+        }
+        ChannelTypeUID typeUID = new ChannelTypeUID(BINDING_ID, definition.channelType());
+        return ChannelBuilder.create(uid, definition.itemType()).withLabel(name).withType(typeUID).build();
     }
 
     public boolean updateValue(int value) {
@@ -94,5 +166,9 @@ public abstract class EasyFamilyOperand implements OperandInterface {
             return true;
         }
         return false;
+    }
+
+    private short rangeValue(OperandDefinition definition) {
+        return (short) (address.number() * definition.rangeNumerator() / definition.rangeDenominator());
     }
 }

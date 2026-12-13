@@ -15,11 +15,8 @@ package org.openhab.binding.easyfamily.internal;
 import static org.openhab.binding.easyfamily.internal.EasyFamilyBindingConstants.*;
 
 import java.net.URISyntaxException;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.util.*;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -27,9 +24,7 @@ import java.util.zip.DataFormatException;
 
 import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.eclipse.jdt.annotation.Nullable;
-import org.openhab.binding.easyfamily.internal.dto.data.AnalogIO;
-import org.openhab.binding.easyfamily.internal.dto.data.DigitalIO;
-import org.openhab.binding.easyfamily.internal.dto.data.MarkerDoubleWord;
+import org.openhab.binding.easyfamily.internal.channel.OperandAddress;
 import org.openhab.binding.easyfamily.internal.dto.json.data.DataResponse;
 import org.openhab.binding.easyfamily.internal.dto.json.data.MWRange;
 import org.openhab.binding.easyfamily.internal.dto.json.data.NWRange;
@@ -45,10 +40,10 @@ import org.openhab.binding.easyfamily.internal.dto.xml.PData;
 import org.openhab.binding.easyfamily.internal.dto.xml.XNFO;
 import org.openhab.binding.easyfamily.internal.httpclient.EasyFamilyHttpClient;
 import org.openhab.binding.easyfamily.internal.httpclient.EasyFamilyHttpResponse;
-import org.openhab.binding.easyfamily.internal.httpclient.PingClient;
+import org.openhab.binding.easyfamily.internal.httpclient.TcpConnectionClient;
 import org.openhab.binding.easyfamily.internal.operands.*;
+import org.openhab.binding.easyfamily.internal.protocol.EasyFamilyDataDecoder;
 import org.openhab.binding.easyfamily.internal.utility.HandlerUtility;
-import org.openhab.core.common.ThreadPoolManager;
 import org.openhab.core.i18n.LocaleProvider;
 import org.openhab.core.i18n.TranslationProvider;
 import org.openhab.core.library.types.DecimalType;
@@ -68,6 +63,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonParseException;
 import com.thoughtworks.xstream.XStream;
 import com.thoughtworks.xstream.io.xml.StaxDriver;
 
@@ -86,11 +82,12 @@ public class EasyFamilyHandler extends BaseThingHandler {
     private final EasyDevice device;
 
     private @Nullable ScheduledFuture<?> getInfo;
-    private ExecutorService easyFamilyThreadPool = ThreadPoolManager.getPool("easyFamilyThreadPool");
+    private @Nullable ScheduledFuture<?> retryJob;
 
     private EasyFamilyConfiguration config;
     private EasyFamilyHttpClient client;
     private int initializationFailureCounter = 0;
+    private volatile boolean disposed;
 
     public EasyFamilyHandler(Thing thing, TranslationProvider i18nProvider, LocaleProvider localeProvider) {
         super(thing);
@@ -103,6 +100,18 @@ public class EasyFamilyHandler extends BaseThingHandler {
 
     @Override
     public void initialize() {
+        disposed = false;
+        ScheduledFuture<?> pollJob = getInfo;
+        if (pollJob != null) {
+            pollJob.cancel(true);
+            getInfo = null;
+        }
+        ScheduledFuture<?> pendingRetry = retryJob;
+        if (pendingRetry != null) {
+            pendingRetry.cancel(true);
+            retryJob = null;
+        }
+        closeClient();
         this.config = getConfigAs(EasyFamilyConfiguration.class);
         if (!checkWebserver() || !checkAPIKeyLength()) {
             return;
@@ -114,20 +123,29 @@ public class EasyFamilyHandler extends BaseThingHandler {
         }
         // Set status to unknown until the device is fully initialized
         updateStatus(ThingStatus.UNKNOWN, ThingStatusDetail.CONFIGURATION_PENDING);
-        // retrieve the config params
         scheduler.execute(() -> {
+            if (disposed) {
+                return;
+            }
             boolean initialized = startInitialization();
+            if (disposed) {
+                closeClient();
+                return;
+            }
 
             if (initialized) {
-                device.statusRef = (float) 1000 / config.pollingInterval; // Reference in s
-                // define the polling task
-                Runnable runnable = new PollForData();
-                // Configure and start the polling from the device
-                this.getInfo = scheduler.scheduleWithFixedDelay(runnable, 50, config.pollingInterval,
+                initializationFailureCounter = 0;
+                device.statusRef = (float) 1000 / config.pollingInterval;
+                getInfo = scheduler.scheduleWithFixedDelay(new PollForData(), 50, config.pollingInterval,
                         TimeUnit.MILLISECONDS);
             } else {
                 updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.HANDLER_INITIALIZING_ERROR);
                 closeClient();
+                if (++initializationFailureCounter < 3) {
+                    retryJob = scheduler.schedule(this::initialize, 1, TimeUnit.SECONDS);
+                } else {
+                    updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.HANDLER_INITIALIZING_ERROR, "@text/initFailed");
+                }
             }
         });
     }
@@ -153,30 +171,31 @@ public class EasyFamilyHandler extends BaseThingHandler {
     }
 
     private boolean startInitialization() {
-        EasyFamilyChannelUtility channelUtility = new EasyFamilyChannelUtility();
         try {
             if (!isDeviceReachable()) {
                 return false;
             }
             this.client = new EasyFamilyHttpClient(config);
             if (checkClientConnection()) {
-                initializationFailureCounter++;
-                initialize();
+                closeClient();
+                return false;
             }
             String path = "/api/get/data";
             String query = "?elm=LOGIN";
             EasyFamilyHttpResponse response = client.sendMsg(path + query);
             if (response.httpCode != 200) {
                 closeClient();
-                this.initializationFailureCounter++;
                 updateStatus(ThingStatus.OFFLINE);
-                initialize();
+                return false;
             }
             @Nullable
             LoginResponse login = new Gson().fromJson(response.content, LoginResponse.class);
+            if (login == null) {
+                throw new IllegalStateException("Device returned an empty login response");
+            }
             // Extract device properties
             HandlerUtility.parseURLEncodedData(login);
-            Sysinfo sysinfo = login != null ? login.sysinfo : new Sysinfo();
+            Sysinfo sysinfo = login.sysinfo;
             Map<String, String> propertyMap = device.setDeviceProperties(sysinfo);
             updateProperties(propertyMap);
             // Extract device info
@@ -191,10 +210,11 @@ public class EasyFamilyHandler extends BaseThingHandler {
             List<Channel> wrongIDList = device.createMap(this.thing);
             for (Channel channel : wrongIDList) {
                 device.statusCounter++;
-                channelUtility.parseChannelInfo(channel.getUID().getId());
+                String address = OperandAddress.parse(channel.getUID().getId()).map(OperandAddress::toString)
+                        .orElse(channel.getUID().getId());
                 if (device.statusCounter >= 1 * device.statusRef) {
                     updateStatus(ThingStatus.ONLINE, ThingStatusDetail.CONFIGURATION_ERROR,
-                            "@text/wrongID" + " " + channelUtility.channelType + channelUtility.channelNumber);
+                            "@text/wrongID" + " " + address);
                     device.statusCounter = 0;
                 }
             }
@@ -204,6 +224,7 @@ public class EasyFamilyHandler extends BaseThingHandler {
             setIOXChannelState(sysinfo.extState.extBus);
 
             updateStatus(ThingStatus.ONLINE);
+            return true;
         } catch (URISyntaxException e) {
             updateStatus(ThingStatus.OFFLINE);
             logger.warn("URI Syntax Exception: {}", e.toString());
@@ -211,12 +232,10 @@ public class EasyFamilyHandler extends BaseThingHandler {
             return false;
         } catch (Exception e) {
             updateStatus(ThingStatus.OFFLINE);
-            this.initializationFailureCounter++;
             closeClient();
-            initialize();
-            logger.debug("Something unexpected happened {}", e.toString());
+            logger.warn("Failed to initialize the EasyE4 device: {}", e.toString());
+            return false;
         }
-        return true;
     }
 
     @Override
@@ -254,7 +273,7 @@ public class EasyFamilyHandler extends BaseThingHandler {
                 }
                 if (device.operands.containsKey(channelUID.getId())) {
                     EasyFamilyOperand tmpOperand = device.operands.get(channelUID.getId());
-                    if (tmpOperand instanceof EasyFamilyWriteableOperand operand) {
+                    if (tmpOperand != null && tmpOperand.isWritable()) {
                         if (command instanceof OnOffType) {
                             if (channelUID.getId().equals(CHANNEL_ID_STATE)) {
                                 if (command.equals(OnOffType.ON)) {
@@ -272,7 +291,7 @@ public class EasyFamilyHandler extends BaseThingHandler {
                         } else {
                             val = command.toString();
                         }
-                        response = client.sendMsg(operand.getPath() + operand.getQuery() + val);
+                        response = client.sendMsg(tmpOperand.getWritePath() + tmpOperand.getWriteQuery() + val);
                     }
                 }
 
@@ -303,13 +322,17 @@ public class EasyFamilyHandler extends BaseThingHandler {
     // Kill the runnable if the handler is going to be deleted or unitialized
     @Override
     public void dispose() {
+        disposed = true;
         try {
             ScheduledFuture<?> getInfo = this.getInfo;
             if (getInfo != null) {
-                while (!getInfo.isCancelled()) {
-                    getInfo.cancel(true);
-                    this.getInfo = null;
-                }
+                getInfo.cancel(true);
+                this.getInfo = null;
+            }
+            ScheduledFuture<?> retryJob = this.retryJob;
+            if (retryJob != null) {
+                retryJob.cancel(true);
+                this.retryJob = null;
             }
             closeClient();
         } catch (Exception exception) {
@@ -339,14 +362,14 @@ public class EasyFamilyHandler extends BaseThingHandler {
     }
 
     /**
-     * This method will ping a given host and returns true if it
-     * was successful or false if it fails
+     * Checks whether a TCP connection can be established to the configured
+     * device address and port.
      *
      * @return Whether the connection could be established or not (true/false)
      */
     // Try to connect to the device and indicate if it is reachable or not
     private boolean isDeviceReachable() {
-        return new PingClient().pingClient(config.ipAddress);
+        return new TcpConnectionClient().canConnect(config.ipAddress, config.port, config.connectionTimeOut);
     }
 
     private void addChannelsFromCommentList()
@@ -421,7 +444,7 @@ public class EasyFamilyHandler extends BaseThingHandler {
         }
         EasyFamilyHttpResponse response;
 
-        response = client.sendMsg("/int/cgi/extra.xml"); // get commentary list
+        response = client.sendMsg("/int/extra.xml"); // get commentary list
 
         if (response.httpCode != 200) {
             closeClient();
@@ -472,7 +495,12 @@ public class EasyFamilyHandler extends BaseThingHandler {
         Channel commentChannel;
         EasyFamilyOperandFactory operandFactory = new EasyFamilyOperandFactory();
         for (Comment comment : comments) {
-            String channelUID = thing.getUID().getAsString() + ":" + comment.getN();
+            Optional<OperandAddress> parsedAddress = OperandAddress.parseCommentary(comment.getN());
+            if (parsedAddress.isEmpty()) {
+                logger.debug("Skipping unsupported controller commentary address {}", comment.getN());
+                continue;
+            }
+            String channelUID = thing.getUID().getAsString() + ":" + parsedAddress.get();
             EasyFamilyOperand operand = operandFactory.getOperand(new ChannelUID(channelUID));
             commentChannel = operand.createChannelFromOperand(comment.getText());
             if (commentChannel != null) {
@@ -526,18 +554,6 @@ public class EasyFamilyHandler extends BaseThingHandler {
         DataResponse data = new Gson().fromJson(response.content, DataResponse.class);
         DataResponse dataResponse = null != data ? data : new DataResponse();
 
-        easyFamilyThreadPool.submit(() -> {
-            setStateChannel(dataResponse.sysinfo.state);
-        });
-        easyFamilyThreadPool.submit(() -> {
-            setIOXChannelState(dataResponse.sysinfo.extState.extBus);
-        });
-        easyFamilyThreadPool.submit(() -> {
-            setIOsState(dataResponse.operands);
-        });
-        easyFamilyThreadPool.submit(() -> {
-            setMarkers(dataResponse.operands, outOfMarkerRange, outOfNetMarkerRange);
-        });
         setStateChannel(dataResponse.sysinfo.state);
         setIOXChannelState(dataResponse.sysinfo.extState.extBus);
         setIOsState(dataResponse.operands);
@@ -661,25 +677,7 @@ public class EasyFamilyHandler extends BaseThingHandler {
      *
      */
     private void updateDIOs(String iAll, String oAll) {
-        // Decode Base64 string and save as a byte array
-        byte[] bytes = Base64.getDecoder().decode(iAll);
-        List<DigitalIO> digitalIOs = getDigitalIOsFromBytes(bytes, CHANNEL_INPUTS);
-        bytes = Base64.getDecoder().decode(oAll);
-        digitalIOs.addAll(getDigitalIOsFromBytes(bytes, CHANNEL_OUTPUTS));
-        for (DigitalIO io : digitalIOs) {
-            io.updateOperandValue(this);
-        }
-    }
-
-    private static List<DigitalIO> getDigitalIOsFromBytes(byte[] bytes, String type) {
-        List<DigitalIO> digitalIOs = new ArrayList<>();
-        int number = 1;
-        for (byte b : bytes) {
-            for (byte i = 0; i < 8; i++) {
-                digitalIOs.add(new DigitalIO(type, number++, (b >> i) & 1));
-            }
-        }
-        return digitalIOs;
+        updateOperandValues(EasyFamilyDataDecoder.decodeDigitalIO(iAll, oAll));
     }
 
     /**
@@ -690,24 +688,7 @@ public class EasyFamilyHandler extends BaseThingHandler {
      * @param aOAll String representation of the channel Type
      */
     private void updateAIOs(String aIAll, String aOAll) {
-        List<AnalogIO> analogIOs = getAnalogIOsFromBase64String(aIAll, CHANNEL_ANALOG_INPUTS);
-        analogIOs.addAll(getAnalogIOsFromBase64String(aOAll, CHANNEL_ANALOG_OUTPUTS));
-        for (AnalogIO analogIO : analogIOs) {
-            analogIO.updateOperandValue(this);
-        }
-    }
-
-    private static List<AnalogIO> getAnalogIOsFromBase64String(String base64String, String channelType) {
-        List<AnalogIO> analogIOs = new ArrayList<>();
-        byte[] valueBytes = new byte[4];
-        ByteBuffer buffer = ByteBuffer.wrap(Base64.getDecoder().decode(base64String));
-        int count = buffer.capacity() / 4;
-        for (int i = 0; i < count; i++) {
-            buffer.get(valueBytes);
-            int value = ByteBuffer.wrap(valueBytes).order(ByteOrder.LITTLE_ENDIAN).getInt();
-            analogIOs.add(new AnalogIO(channelType, i + 1, value));
-        }
-        return analogIOs;
+        updateOperandValues(EasyFamilyDataDecoder.decodeAnalogIO(aIAll, aOAll));
     }
 
     /**
@@ -719,31 +700,21 @@ public class EasyFamilyHandler extends BaseThingHandler {
      * @param netIndex integer value of the NETid for updating NET markers
      */
     private void updateMarker(String base64String, int netIndex) {
-        var doubleWords = getValuesFromBase64String(base64String, netIndex);
-        for (var doubleWord : doubleWords) {
-            doubleWord.updateOperandValue(this);
+        updateOperandValues(EasyFamilyDataDecoder.decodeMarkers(base64String, netIndex));
+    }
+
+    private void updateOperandValues(Map<String, Integer> values) {
+        for (Map.Entry<String, Integer> entry : values.entrySet()) {
+            EasyFamilyOperand operand = device.operands.get(entry.getKey());
+            if (operand != null && operand.updateValue(entry.getValue())) {
+                updateChannelState(operand.getUid(), operand.getState());
+            }
         }
     }
 
     public EasyFamilyOperand getOperandByChannelID(String channelID) {
         return Objects.requireNonNullElseGet(device.operands.get(channelID),
                 () -> new EasyFamilyNullOperand("", 0, new ChannelUID("null:null:null:null")));
-    }
-
-    /**
-     *
-     */
-    private static MarkerDoubleWord[] getValuesFromBase64String(String base64String, int netIndex) {
-        byte[] doubleWordValue = new byte[4];
-        ByteBuffer buffer = ByteBuffer.wrap(Base64.getDecoder().decode(base64String));
-        int count = buffer.capacity() / 4;
-        var doubleWords = new MarkerDoubleWord[count];
-        for (int k = 0; k < count; k++) {
-            buffer.get(doubleWordValue);
-            int value = ByteBuffer.wrap(doubleWordValue).order(ByteOrder.LITTLE_ENDIAN).getInt();
-            doubleWords[k] = new MarkerDoubleWord(k + 1, value, netIndex);
-        }
-        return doubleWords;
     }
 
     /**
@@ -795,7 +766,7 @@ public class EasyFamilyHandler extends BaseThingHandler {
         for (EasyFamilyOperand operand : device.operands.values()) {
             if (operand != null) {
                 if (operand.getNumber() > operand.getMaximumInstance()) {
-                    if (operand instanceof EasyFamilyNetOperand) {
+                    if (operand.isNetworkOperand()) {
                         if (device.isInNETGroup) {
                             if (operand.getNumber() > 64) {
                                 errorString.append(operand.getChannelID()).append(", ");
@@ -859,6 +830,10 @@ public class EasyFamilyHandler extends BaseThingHandler {
             } catch (DataFormatException e) {
                 updateStatus(ThingStatus.OFFLINE);
                 logger.debug("DataFormat exception: {}", e.toString());
+                closeClient();
+            } catch (IllegalArgumentException | JsonParseException e) {
+                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR);
+                logger.warn("Invalid data received from the EasyE4 device: {}", e.toString());
                 closeClient();
             }
         }

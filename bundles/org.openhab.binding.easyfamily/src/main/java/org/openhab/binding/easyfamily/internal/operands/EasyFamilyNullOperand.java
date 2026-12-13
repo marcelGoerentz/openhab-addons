@@ -13,7 +13,7 @@
 package org.openhab.binding.easyfamily.internal.operands;
 
 import org.eclipse.jdt.annotation.NonNullByDefault;
-import org.openhab.binding.easyfamily.internal.EasyDevice;
+import org.openhab.binding.easyfamily.internal.channel.OperandAddress;
 import org.openhab.core.thing.ChannelUID;
 
 /**
@@ -25,21 +25,6 @@ import org.openhab.core.thing.ChannelUID;
 public class EasyFamilyNullOperand extends EasyFamilyOperand {
 
     public EasyFamilyNullOperand(String channelUID, Integer number, ChannelUID uid) {
-        super(channelUID, number, uid);
-    }
-
-    @Override
-    public String getAcceptedItemType() {
-        return "";
-    }
-
-    @Override
-    public int getMaximumInstance() {
-        return 0;
-    }
-
-    @Override
-    public void setQueries(EasyDevice device) {
-        return;
+        super(null, new OperandAddress(channelUID, number, 0), uid);
     }
 }
