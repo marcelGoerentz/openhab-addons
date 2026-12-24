@@ -442,11 +442,24 @@ public class EasyFamilyHandler extends BaseThingHandler {
         if (checkClientConnection()) {
             return emptyList;
         }
-        EasyFamilyHttpResponse response;
+        EasyFamilyHttpResponse response = null;
 
-        response = client.sendMsg("/int/extra.xml"); // get commentary list
+        String[] paths = { "/int/extra.xml", "/int/cgi/extra.xml" };
 
-        if (response.httpCode != 200) {
+        for (String path : paths) {
+            response = client.sendMsg(path); // get commentary list
+
+            if (response.httpCode == 200) {
+                break;
+            }
+
+            if (response.httpCode != 404) {
+                closeClient();
+                return emptyList;
+            }
+        }
+
+        if (response == null || response.httpCode != 200) {
             closeClient();
             return emptyList;
         }
