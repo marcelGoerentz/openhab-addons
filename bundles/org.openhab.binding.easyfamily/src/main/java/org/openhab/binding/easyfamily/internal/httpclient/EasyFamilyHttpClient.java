@@ -23,9 +23,9 @@ import java.util.zip.Inflater;
 
 import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.eclipse.jdt.annotation.Nullable;
+import org.eclipse.jetty.client.ContentResponse;
 import org.eclipse.jetty.client.HttpClient;
-import org.eclipse.jetty.client.api.ContentResponse;
-import org.eclipse.jetty.client.api.Request;
+import org.eclipse.jetty.client.Request;
 import org.eclipse.jetty.http.HttpHeader;
 import org.eclipse.jetty.http.HttpMethod;
 import org.eclipse.jetty.http.HttpVersion;
@@ -74,15 +74,17 @@ public class EasyFamilyHttpClient {
     }
 
     private HttpClient setUpHttpsClient() {
-        SslContextFactory sslContextFactory = new SslContextFactory.Client();
-        sslContextFactory.setTrustAll(true);
-        sslContextFactory.setEndpointIdentificationAlgorithm("HTTPS");
+        SslContextFactory.Client sslContextFactory = new SslContextFactory.Client(true);
+        sslContextFactory.setEndpointIdentificationAlgorithm(null);
         sslContextFactory.setExcludeProtocols("SSL", "SSLv2", "SSLv2Hello", "SSLv3", "TLSv1", "TLSv1.1");
-        return new HttpClient(sslContextFactory);
+        HttpClient httpClient = new HttpClient();
+        httpClient.setSslContextFactory(sslContextFactory);
+        return httpClient;
     }
 
     public synchronized void startClient() throws Exception {
         client.setFollowRedirects(false);
+        client.setConnectTimeout(config.connectionTimeOut);
         client.setIdleTimeout(config.connectionTimeOut);
         client.setName("EasyFamilyHttpClient");
         client.start();
@@ -111,10 +113,9 @@ public class EasyFamilyHttpClient {
         request.method(HttpMethod.GET);
         request.version(HttpVersion.HTTP_1_1);
         request.path(path);
-        request.header(HttpHeader.CONTENT_TYPE, "application/json");
-        request.header(HttpHeader.AUTHORIZATION, "Bearer " + this.config.apiKey);
-        request.header(HttpHeader.HOST, this.config.ipAddress);
-        request.header(HttpHeader.CONNECTION, "keep-alive");
+        request.headers(headers -> headers.put(HttpHeader.CONTENT_TYPE, "application/json")
+                .put(HttpHeader.AUTHORIZATION, "Bearer " + this.config.apiKey)
+                .put(HttpHeader.HOST, this.config.ipAddress).put(HttpHeader.CONNECTION, "keep-alive"));
         return request;
     }
 
@@ -164,8 +165,12 @@ public class EasyFamilyHttpClient {
         }
     }
 
-    private static String normalizeXml(String xml) {
-        return Jsoup.parse(xml).body().toString().replace("<body>", "").replace("</body>", "").strip();
+    static String normalizeXml(String xml) {
+        String normalizedXml = xml.stripLeading();
+        if (normalizedXml.startsWith("\uFEFF")) {
+            normalizedXml = normalizedXml.substring(1).stripLeading();
+        }
+        return Jsoup.parse(normalizedXml).body().toString().replace("<body>", "").replace("</body>", "").strip();
     }
 
     /**

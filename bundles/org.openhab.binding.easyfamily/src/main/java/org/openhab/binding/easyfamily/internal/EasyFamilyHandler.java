@@ -65,6 +65,7 @@ import org.slf4j.LoggerFactory;
 import com.google.gson.Gson;
 import com.google.gson.JsonParseException;
 import com.thoughtworks.xstream.XStream;
+import com.thoughtworks.xstream.io.StreamException;
 import com.thoughtworks.xstream.io.xml.StaxDriver;
 
 /**
@@ -117,12 +118,11 @@ public class EasyFamilyHandler extends BaseThingHandler {
             return;
         }
         if (this.initializationFailureCounter >= 3) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.HANDLER_INITIALIZING_ERROR, "@text/initFailed");
+            updateStatus(ThingStatus.OFFLINE, "@text/initFailed");
             dispose();
             return;
         }
-        // Set status to unknown until the device is fully initialized
-        updateStatus(ThingStatus.UNKNOWN, ThingStatusDetail.CONFIGURATION_PENDING);
+        updateStatus(ThingStatus.UNKNOWN);
         scheduler.execute(() -> {
             if (disposed) {
                 return;
@@ -139,12 +139,12 @@ public class EasyFamilyHandler extends BaseThingHandler {
                 getInfo = scheduler.scheduleWithFixedDelay(new PollForData(), 50, config.pollingInterval,
                         TimeUnit.MILLISECONDS);
             } else {
-                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.HANDLER_INITIALIZING_ERROR);
+                updateStatus(ThingStatus.OFFLINE);
                 closeClient();
                 if (++initializationFailureCounter < 3) {
                     retryJob = scheduler.schedule(this::initialize, 1, TimeUnit.SECONDS);
                 } else {
-                    updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.HANDLER_INITIALIZING_ERROR, "@text/initFailed");
+                    updateStatus(ThingStatus.OFFLINE, "@text/initFailed");
                 }
             }
         });
@@ -152,7 +152,7 @@ public class EasyFamilyHandler extends BaseThingHandler {
 
     private boolean checkAPIKeyLength() {
         if (this.config.apiKey.length() < 80) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR, "@text/checkCredentials");
+            updateStatus(ThingStatusDetail.CONFIGURATION_ERROR, "@text/checkCredentials");
             return false;
         } else {
             return true;
@@ -163,7 +163,7 @@ public class EasyFamilyHandler extends BaseThingHandler {
         Map<String, String> properties = editProperties();
         for (String key : properties.keySet()) {
             if ("Webserver".equals(key)) {
-                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR, "@text/noWebserver");
+                updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, "@text/noWebserver");
                 return false;
             }
         }
@@ -213,8 +213,7 @@ public class EasyFamilyHandler extends BaseThingHandler {
                 String address = OperandAddress.parse(channel.getUID().getId()).map(OperandAddress::toString)
                         .orElse(channel.getUID().getId());
                 if (device.statusCounter >= 1 * device.statusRef) {
-                    updateStatus(ThingStatus.ONLINE, ThingStatusDetail.CONFIGURATION_ERROR,
-                            "@text/wrongID" + " " + address);
+                    updateStatus(ThingStatus.ONLINE, "@text/wrongID" + " " + address);
                     device.statusCounter = 0;
                 }
             }
@@ -233,7 +232,7 @@ public class EasyFamilyHandler extends BaseThingHandler {
         } catch (Exception e) {
             updateStatus(ThingStatus.OFFLINE);
             closeClient();
-            logger.warn("Failed to initialize the EasyE4 device: {}", e.toString());
+            logger.warn("Failed to initialize the EasyE4 device", e);
             return false;
         }
     }
@@ -468,7 +467,12 @@ public class EasyFamilyHandler extends BaseThingHandler {
         XStream xstream = setUpXStream();
 
         // Deserializing xml
-        return generateChannels(xstream, response.content, operands);
+        try {
+            return generateChannels(xstream, response.content, operands);
+        } catch (StreamException e) {
+            logger.warn("Unable to parse the EasyE4 commentary XML; continuing without commentary channels", e);
+            return emptyList;
+        }
     }
 
     protected void thingStructureChanged(List<Channel> oldChannelList, List<Channel> newChannelList,
@@ -555,7 +559,7 @@ public class EasyFamilyHandler extends BaseThingHandler {
         String path = "/api/get/data";
         EasyFamilyHttpResponse response = this.client.sendMsg(path + query);
         if (response.httpCode != 200) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR);
+            updateStatus(ThingStatusDetail.COMMUNICATION_ERROR);
             closeClient();
             return;
         }
@@ -617,7 +621,7 @@ public class EasyFamilyHandler extends BaseThingHandler {
         } else if (device.queries.queryForIOs) {
             if (++device.statusCounter >= 2 * device.statusRef) {
                 device.statusCounter = 0;
-                updateStatus(ThingStatus.ONLINE, ThingStatusDetail.CONFIGURATION_ERROR, "@text/ioRead");
+                updateStatus(ThingStatus.ONLINE, "@text/ioRead");
             }
         }
     }
@@ -627,13 +631,13 @@ public class EasyFamilyHandler extends BaseThingHandler {
             if (device.deviceMarkerRangeLower > device.queries.queryMarkerRangeLower) {
                 if (++device.statusCounter >= 2 * device.statusRef) {
                     device.statusCounter = 0;
-                    updateStatus(ThingStatus.ONLINE, ThingStatusDetail.CONFIGURATION_ERROR, "@text/markerOutOfRange");
+                    updateStatus(ThingStatus.ONLINE, "@text/markerOutOfRange");
                 }
                 return true;
             } else if (device.deviceMarkerRangeUpper < device.queries.queryMarkerRangeUpper) {
                 if (++device.statusCounter >= 2 * device.statusRef) {
                     device.statusCounter = 0;
-                    updateStatus(ThingStatus.ONLINE, ThingStatusDetail.CONFIGURATION_ERROR, "@text/markerOutOfRange");
+                    updateStatus(ThingStatus.ONLINE, "@text/markerOutOfRange");
                 }
                 return true;
             } else {
@@ -645,7 +649,7 @@ public class EasyFamilyHandler extends BaseThingHandler {
         } else if (device.queries.queryForMarkers) {
             if (++device.statusCounter >= 2 * device.statusRef) {
                 device.statusCounter = 0;
-                updateStatus(ThingStatus.ONLINE, ThingStatusDetail.CONFIGURATION_ERROR, "@text/markerRead");
+                updateStatus(ThingStatus.ONLINE, "@text/markerRead");
             }
         }
         return false;
@@ -656,15 +660,13 @@ public class EasyFamilyHandler extends BaseThingHandler {
             if (device.deviceNetMarkerRangeLower > device.queries.queryNetMarkerRangeLower) {
                 if (++device.statusCounter >= 2 * device.statusRef) {
                     device.statusCounter = 0;
-                    updateStatus(ThingStatus.ONLINE, ThingStatusDetail.CONFIGURATION_ERROR,
-                            "@text/netMarkerOutOfRange");
+                    updateStatus(ThingStatus.ONLINE, "@text/netMarkerOutOfRange");
                 }
                 return true;
             } else if (device.deviceNetMarkerRangeUpper < device.queries.queryNetMarkerRangeUpper) {
                 if (++device.statusCounter >= 2 * device.statusRef) {
                     device.statusCounter = 0;
-                    updateStatus(ThingStatus.ONLINE, ThingStatusDetail.CONFIGURATION_ERROR,
-                            "@text/netMarkerOutOfRange");
+                    updateStatus(ThingStatus.ONLINE, "@text/netMarkerOutOfRange");
                 }
                 return true;
             } else {
@@ -677,7 +679,7 @@ public class EasyFamilyHandler extends BaseThingHandler {
         } else if (device.queries.queryForNetMarkers) {
             if (++device.statusCounter >= 2 * device.statusRef) {
                 device.statusCounter = 0;
-                updateStatus(ThingStatus.ONLINE, ThingStatusDetail.CONFIGURATION_ERROR, "@text/netMarkerRead");
+                updateStatus(ThingStatus.ONLINE, "@text/netMarkerRead");
             }
         }
         return false;
@@ -810,7 +812,7 @@ public class EasyFamilyHandler extends BaseThingHandler {
                 }
                 errorString.delete(errorString.length() - 2, errorString.length() - 1);
                 errorString.append("!");
-                updateStatus(ThingStatus.ONLINE, ThingStatusDetail.CONFIGURATION_ERROR, errorString.toString());
+                updateStatus(ThingStatus.ONLINE, errorString.toString());
                 device.statusCounter = 0;
             }
         }
@@ -829,7 +831,7 @@ public class EasyFamilyHandler extends BaseThingHandler {
                 logger.debug("Interrupted exception: {}", e.toString());
                 closeClient();
             } catch (TimeoutException e) {
-                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR, "@text/connectionTimedOut");
+                updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, "@text/connectionTimedOut");
                 logger.debug("Timeout exception: {}", e.toString());
                 closeClient();
             } catch (ExecutionException e) {
@@ -845,7 +847,7 @@ public class EasyFamilyHandler extends BaseThingHandler {
                 logger.debug("DataFormat exception: {}", e.toString());
                 closeClient();
             } catch (IllegalArgumentException | JsonParseException e) {
-                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR);
+                updateStatus(ThingStatusDetail.COMMUNICATION_ERROR);
                 logger.warn("Invalid data received from the EasyE4 device: {}", e.toString());
                 closeClient();
             }
